@@ -60,7 +60,10 @@ class PlayerService : Service() {
 
                 override fun onSkipToNext() = player.next()
                 override fun onSkipToPrevious() = player.prev()
-                override fun onSeekTo(pos: Long) = player.seekTo(pos.toInt())
+                override fun onSeekTo(pos: Long) {
+                    player.seekTo(pos.toInt())
+                    updatePlaybackState()
+                }
             })
             isActive = true
         }
@@ -81,7 +84,9 @@ class PlayerService : Service() {
                 ) {
                     lastSessionPositionUpdate = now
                     lastSessionPosition = pos
-                    updateSession()
+                    // Only the position changed: never republish metadata or
+                    // the album-art bitmap from the one-second ticker.
+                    updatePlaybackState()
                 }
             }
         }
@@ -150,11 +155,17 @@ class PlayerService : Service() {
     private fun onPlaybackChanged(playing: Boolean) {
         if (playing == lastPlaying) return
         lastPlaying = playing
-        updateSession()
+        updatePlaybackState()
         pushNotification(playing)
     }
 
+    /** Full refresh: track changed, or metadata/artwork just resolved. */
     private fun updateSession() {
+        updateMetadata()
+        updatePlaybackState()
+    }
+
+    private fun updateMetadata() {
         // Never let a flaky OS overlay break playback of a loaded song.
         try {
             val s = session ?: return
@@ -165,10 +176,24 @@ class PlayerService : Service() {
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, player.durationMs.value.toLong())
             cachedArt?.let { md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
             s.setMetadata(md.build())
-            val state = if (player.playing.value) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        } catch (e: Exception) {
+            Log.w(TAG, "overlay metadata update failed (playback unaffected): ${e.message}")
+        }
+    }
+
+    private fun updatePlaybackState() {
+        // Never let a flaky OS overlay break playback of a loaded song.
+        try {
+            val s = session ?: return
+            val playing = player.playing.value
+            val state = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
             s.setPlaybackState(
                 PlaybackState.Builder()
-                    .setState(state, player.positionMs.value.toLong(), 1f)
+                    .setState(
+                        state,
+                        player.positionMs.value.toLong(),
+                        if (playing) 1f else 0f
+                    )
                     .setActions(
                         PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
                             PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or

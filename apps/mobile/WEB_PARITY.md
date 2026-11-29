@@ -555,3 +555,5 @@ Decided 2026-11-14 (P0.3). Revisit only if the product direction changes.
 | 2026-11-23 | **Dedicated login screens** | Desktop gets the web-styled full-screen gate; Android gets a matching Compose gate with the app logo. Both add show/hide password, Keystore/keyring token storage, and move sign-in out of Settings. |
 
 | 2026-11-28 | **Media notification progress** | Publish MediaSession playback position about once per second (and immediately on seeks) so the notification/media control bar tracks the app; refresh the player position when the Activity resumes. |
+
+| 2026-11-29 | **Startup ANR / half-loaded UI** | Move yt-dlp/FFmpeg binary unpacking off the main thread, gate downloads on engine readiness, publish library rows progressively during the first scan, stop animated loading skeletons, and make the first-run sync prompt dismissible / file-aware. |

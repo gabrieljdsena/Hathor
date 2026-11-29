@@ -87,6 +87,9 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
     private var switchingTrack: Boolean = false
     // Invalidates an in-flight prepare when a newer play/restore starts.
     private var prepareGen: Int = 0
+    // Track whose MediaPlayer.prepare() is still in flight. Queue replacement
+    // must anchor on this, not on the previous _current track.
+    private var pendingFile: File? = null
     // Wall-clock play-time base for end guards (desktop last_play_time).
     private var trackStartWallMs: Long = 0L
     private var startOffsetMs: Int = 0
@@ -284,6 +287,28 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         playAt(startIndex.coerceIn(files.indices))
     }
 
+    /**
+     * Swap in a fully resolved queue after the fast tap path has already
+     * started audio on [target]. The current track is kept at its new index
+     * so a background queue build can never restart or seek the song the user
+     * just opened.
+     */
+    fun replaceQueuePreservingPlayback(files: List<File>, target: File) {
+        if (files.isEmpty()) return
+        // If playback already moved (next/prev) while the queue was building,
+        // anchor on the live/pending track instead of dragging it back.
+        val keep = pendingFile ?: _current.value ?: target
+        val keepIndex = files.indexOfFirst { it.absolutePath == keep.absolutePath }
+        if (keepIndex < 0) return
+        queue = files
+        _queueFlow.value = files
+        unshuffled = files
+        shuffled = false
+        _shuffleFlow.value = false
+        setIndex(keepIndex)
+        onQueueChanged?.invoke(files)
+    }
+
     /** Restore a persisted queue without autoplay (desktop opening behavior). */
     fun prepareFiles(files: List<File>, startIndex: Int = 0) {
         if (files.isEmpty()) return
@@ -402,10 +427,34 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         autoIndexClaim = -1
     }
 
+    private fun clearPending(file: File) {
+        if (pendingFile?.absolutePath == file.absolutePath) pendingFile = null
+    }
+
     fun playFile(file: File) {
         val i = queue.indexOfFirst { it.absolutePath == file.absolutePath }
         if (i >= 0) playAt(i)
         else playFiles(listOf(file), 0)
+    }
+
+    /**
+     * Row-tap fast path: start audio without announcing/persisting the
+     * provisional one-track queue. The caller replaces it with the fully
+     * resolved view queue moments later, so only that final queue is saved.
+     */
+    fun playFileImmediate(file: File) {
+        val i = queue.indexOfFirst { it.absolutePath == file.absolutePath }
+        if (i >= 0) {
+            playAt(i)
+            return
+        }
+        queue = listOf(file)
+        _queueFlow.value = queue
+        unshuffled = queue
+        shuffled = false
+        _shuffleFlow.value = false
+        setIndex(0)
+        playAt(0)
     }
 
     /** Pause if playing (preview handoff); no-op otherwise. */
@@ -532,6 +581,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         notifyPlaybackStopped()
         switchingTrack = false
         prepareGen++
+        pendingFile = null
         stopTicker()
         cancelCrossfade()
         try {
@@ -631,6 +681,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
     private fun playAt(i: Int) {
         val file = queue.getOrNull(i) ?: return
         val prepare = ++prepareGen
+        pendingFile = file
         notifyPlaybackStopped()
         switchingTrack = true
         onPlaybackStarting?.invoke()
@@ -657,7 +708,8 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                         }
                         return@withContext
                     }
-                    if (index != i) {
+                    if (queue.getOrNull(index)?.absolutePath != file.absolutePath) {
+                        clearPending(file)
                         try {
                             mp.release()
                         } catch (_: Exception) {
@@ -687,6 +739,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                     }
                     _playing.value = true
                     switchingTrack = false
+                    clearPending(file)
                     startTicker()
                     onTrackChanged?.invoke(file.name)
                     refreshChapters(file, seekFirst = pending == null)
@@ -695,6 +748,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                 Log.e(TAG, "play failed: ${file.name}", e)
                 withContext(Dispatchers.Main) {
                     if (prepare == prepareGen) {
+                        clearPending(file)
                         switchingTrack = false
                         _playing.value = false
                         stopTicker()
@@ -708,6 +762,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
     private fun prepareAt(i: Int) {
         val file = queue.getOrNull(i) ?: return
         val prepare = ++prepareGen
+        pendingFile = file
         notifyPlaybackStopped()
         switchingTrack = true
         cancelCrossfade()
@@ -731,7 +786,8 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                         }
                         return@withContext
                     }
-                    if (index != i) {
+                    if (queue.getOrNull(index)?.absolutePath != file.absolutePath) {
+                        clearPending(file)
                         try {
                             mp.release()
                         } catch (_: Exception) {
@@ -749,12 +805,14 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                     stampStart(0)
                     _playing.value = false
                     switchingTrack = false
+                    clearPending(file)
                     refreshChapters(file, seekFirst = false)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "prepare failed: ${file.name}", e)
                 withContext(Dispatchers.Main) {
                     if (prepare == prepareGen) {
+                        clearPending(file)
                         switchingTrack = false
                         _playing.value = false
                         stopTicker()

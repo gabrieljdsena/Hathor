@@ -1,9 +1,5 @@
 package com.musicplayer.android.ui
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,7 +64,10 @@ import com.musicplayer.android.ui.theme.HathorColors
 import com.musicplayer.android.ui.theme.HeaderIconTile
 import com.musicplayer.android.ui.theme.hathorGlass
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -121,11 +120,18 @@ fun HomeScreen(
     var editSong by remember { mutableStateOf<SongMeta?>(null) }
     var playlistSong by remember { mutableStateOf<SongMeta?>(null) }
 
-    suspend fun reload() {
+    LaunchedEffect(Unit) {
+        // Local dashboard first: never keep skeletons on screen for remote
+        // work (podcast refresh / cross-device resume can wait on network).
         loading = true
         try {
             library.refreshLibraryIfStale()
         } catch (_: Exception) {
+        }
+        if (library.library.value.isEmpty()) {
+            withTimeoutOrNull(900L) {
+                library.library.first { it.isNotEmpty() }
+            }
         }
         try {
             val mix = withContext(Dispatchers.IO) { dailyMix.getDailyMix() }
@@ -137,24 +143,31 @@ fun HomeScreen(
         try {
             recent = withContext(Dispatchers.IO) { dailyMix.recentlyPlayed(15) }
             downloaded = withContext(Dispatchers.IO) { dailyMix.recentlyDownloaded(15) }
-            withContext(Dispatchers.IO) { podcasts.refresh() }
         } catch (_: Exception) {
-        }
-        try {
-            val spot = withContext(Dispatchers.IO) { PlaybackApi.latest(deviceId) }
-            val local = spot?.let { s ->
-                library.library.value.firstOrNull { it.file == s.file }
-            }
-            resumeSpot = if (local != null) spot else null
-            resumeTitle = local?.title
-        } catch (_: Exception) {
-            resumeSpot = null
-            resumeTitle = null
         }
         loading = false
-    }
 
-    LaunchedEffect(Unit) { reload() }
+        // Secondary work is deliberately off the local-loading path.
+        launch {
+            try {
+                withContext(Dispatchers.IO) { podcasts.refresh() }
+            } catch (_: Exception) {
+            }
+        }
+        launch {
+            try {
+                val spot = withContext(Dispatchers.IO) { PlaybackApi.latest(deviceId) }
+                val local = spot?.let { s ->
+                    library.library.value.firstOrNull { it.file == s.file }
+                }
+                resumeSpot = if (local != null) spot else null
+                resumeTitle = local?.title
+            } catch (_: Exception) {
+                resumeSpot = null
+                resumeTitle = null
+            }
+        }
+    }
 
     val dateSubtitle = remember {
         try {
@@ -585,16 +598,9 @@ private fun StripSection(
 
 @Composable
 private fun StripSkeleton() {
-    val transition = rememberInfiniteTransition(label = "strip-skeleton")
-    val pulse by transition.animateFloat(
-        initialValue = 0.10f,
-        targetValue = 0.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "strip-skeleton-alpha"
-    )
+    // Static placeholder: startup has enough work without a per-frame
+    // animation invalidating the dashboard while the library scan runs.
+    val fill = HathorColors.TextHint.copy(alpha = 0.18f)
     Column(
         modifier = Modifier.width(156.dp).hathorGlass().padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -603,21 +609,21 @@ private fun StripSkeleton() {
             modifier = Modifier
                 .size(140.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(HathorColors.TextHint.copy(alpha = pulse))
+                .background(fill)
         )
         Box(
             modifier = Modifier
                 .height(14.dp)
                 .fillMaxWidth(0.85f)
                 .clip(RoundedCornerShape(4.dp))
-                .background(HathorColors.TextHint.copy(alpha = pulse))
+                .background(fill)
         )
         Box(
             modifier = Modifier
                 .height(10.dp)
                 .fillMaxWidth(0.55f)
                 .clip(RoundedCornerShape(4.dp))
-                .background(HathorColors.TextHint.copy(alpha = pulse))
+                .background(fill)
         )
     }
 }

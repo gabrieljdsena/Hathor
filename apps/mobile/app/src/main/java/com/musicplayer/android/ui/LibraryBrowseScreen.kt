@@ -72,7 +72,7 @@ fun ArtistsScreen(
     var query by remember { mutableStateOf("") }
     var openArtist by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) { library.refreshLibrary() }
+    LaunchedEffect(Unit) { library.refreshLibraryIfStale() }
 
     val groups = remember(songs) {
         songs.groupBy { it.artist.trim().ifBlank { "Unknown" } }
@@ -159,7 +159,7 @@ fun AlbumsScreen(
     var query by remember { mutableStateOf("") }
     var openAlbum by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) { library.refreshLibrary() }
+    LaunchedEffect(Unit) { library.refreshLibraryIfStale() }
 
     val groups = remember(songs) {
         songs.groupBy { it.album.trim().ifBlank { "Unknown" } }
