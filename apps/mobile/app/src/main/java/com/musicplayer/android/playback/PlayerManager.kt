@@ -20,15 +20,33 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
+ * True when the current stream has reached its end. The ticker uses this as
+ * a backup for a missing completion callback: some devices reset
+ * [MediaPlayer.getCurrentPosition] to 0 at completion, so a player that is no
+ * longer playing after a short grace period must count as ended even when its
+ * position no longer looks close to the duration.
+ */
+internal fun hasReachedStreamEnd(
+    posMs: Int,
+    durationMs: Int,
+    isPlaying: Boolean,
+    wallElapsedMs: Long
+): Boolean {
+    if (durationMs > 0 && posMs >= 0 && posMs >= durationMs - 300) return true
+    return !isPlaying && wallElapsedMs >= 1_000
+}
+
+/**
  * Local playback with gapless handoff + crossfade (desktop playback.py
  * crossfade/gapless engine port).
  *
  * Gapless handoff is always on, independent of crossfade: the active
  * player's end-of-stream callback advances the instant a track ends, and a
- * 200ms monitor backs it up. Both paths are guarded so stale/duplicate end
- * signals can neither skip nor stop tracks (an advance requires the elapsed
- * play time to have actually reached duration - 0.5s; an idle stream is
- * never stopped just to reload it).
+ * 200ms monitor backs it up. Stale callbacks are rejected by player identity
+ * and prepare generation; a completion from the current player is trusted
+ * even when the device reports an inaccurate position. The monitor also
+ * treats a stopped player as ended after a short grace period, covering
+ * devices that reset currentPosition to 0 at completion.
  *
  * Crossfade (auto-advance only; manual next/prev stay instant): dual-output
  * model — the active player plus one dedicated fade player. Near track end
@@ -86,7 +104,8 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
     // player to become current.
     private var switchingTrack: Boolean = false
     // Invalidates an in-flight prepare when a newer play/restore starts.
-    private var prepareGen: Int = 0
+    // The completion callback reads it from the MediaPlayer thread.
+    @Volatile private var prepareGen: Int = 0
     // Track whose MediaPlayer.prepare() is still in flight. Queue replacement
     // must anchor on this, not on the previous _current track.
     private var pendingFile: File? = null
@@ -698,7 +717,10 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                 val mp = MediaPlayer()
                 mp.setDataSource(file.absolutePath)
                 mp.prepare()
-                mp.setOnCompletionListener { guardedOnCompletion(it) }
+                // A newer play invalidates this player's end signal, so a
+                // callback already queued from the previous track cannot
+                // advance the new one a second time.
+                mp.setOnCompletionListener { if (prepare == prepareGen) guardedOnCompletion(it) }
                 withContext(Dispatchers.Main) {
                     // A newer play/restore wins; release this stale instance.
                     if (prepare != prepareGen) {
@@ -777,7 +799,10 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                 val mp = MediaPlayer()
                 mp.setDataSource(file.absolutePath)
                 mp.prepare()
-                mp.setOnCompletionListener { guardedOnCompletion(it) }
+                // A newer play invalidates this player's end signal, so a
+                // callback already queued from the previous track cannot
+                // advance the new one a second time.
+                mp.setOnCompletionListener { if (prepare == prepareGen) guardedOnCompletion(it) }
                 withContext(Dispatchers.Main) {
                     if (prepare != prepareGen) {
                         try {
@@ -856,10 +881,13 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         startOffsetMs + (SystemClock.elapsedRealtime() - trackStartWallMs)
 
     /**
-     * End-of-stream watcher: a live ramp owns the track ending (finish it
-     * instead of advancing twice); stale/duplicate signals are ignored
-     * unless the elapsed play time really reached duration - 0.5s. An idle
-     * stream is never stopped just to reload it.
+     * End-of-stream handler: a live ramp owns the track ending (finish it
+     * instead of advancing twice). A completion callback from the current
+     * player is authoritative. Some devices report 0 or an inaccurate
+     * currentPosition at completion, and rejecting those signals leaves
+     * auto-advance permanently stuck; position is logged for diagnosis only.
+     * Stale callbacks are filtered by player identity plus the
+     * per-prepare generation captured in the listener.
      */
     private fun guardedOnCompletion(mp: MediaPlayer) {
         if (isRamping()) {
@@ -871,12 +899,11 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         if (cur !== mp) return // stale player instance
         val dur = try { mp.duration } catch (_: Exception) { 0 }
         val pos = try { mp.currentPosition } catch (_: Exception) { -1 }
-        val reached = if (dur > 0 && pos >= 0) {
-            pos >= dur - 500
-        } else {
-            wallElapsedMs() >= (if (dur > 0) dur - 500 else 0) && wallElapsedMs() > 1000
-        }
-        if (!reached) return
+        Log.i(
+            TAG,
+            "track completed: ${_current.value?.name ?: "?"} " +
+                "(dur=$dur pos=$pos wall=${wallElapsedMs()})"
+        )
         autoAdvance()
     }
 
@@ -1102,21 +1129,24 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                                 dur
                             )
                         }
-                        if (dur > 0 && pos >= 0) {
-                            if (!rampAlive() && isRamping()) {
-                                // Orphaned ramp can never wedge the handoff.
-                                cancelCrossfade()
-                            } else if (!isRamping()) {
-                                if (pos >= dur - 300) {
-                                    // Monitor backup for a missed end callback.
-                                    autoAdvance()
-                                } else {
-                                    maybeStartCrossfade(pos, dur)
-                                    maybeChapterSkip(pos)
-                                }
+                        if (!rampAlive() && isRamping()) {
+                            // Orphaned ramp can never wedge the handoff.
+                            cancelCrossfade()
+                        } else if (!isRamping()) {
+                            val isPlaying = try {
+                                p.isPlaying
+                            } catch (_: Exception) {
+                                true
                             }
-                            // While ramping, end-detection defers to the ramp.
+                            if (hasReachedStreamEnd(pos, dur, isPlaying, wallElapsedMs())) {
+                                // Monitor backup for a missed end callback.
+                                autoAdvance()
+                            } else if (dur > 0 && pos >= 0) {
+                                maybeStartCrossfade(pos, dur)
+                                maybeChapterSkip(pos)
+                            }
                         }
+                        // While ramping, end-detection defers to the ramp.
                     }
                 } catch (_: Exception) {
                 }

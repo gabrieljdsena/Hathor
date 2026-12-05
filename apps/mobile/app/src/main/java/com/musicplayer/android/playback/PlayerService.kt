@@ -12,6 +12,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import com.musicplayer.android.MainActivity
 import com.musicplayer.android.PlayerApp
@@ -42,6 +43,10 @@ class PlayerService : Service() {
     private var lastPlaying: Boolean? = null
     private var lastSessionPositionUpdate = 0L
     private var lastSessionPosition = -1
+    // A foreground service does not keep the CPU awake by itself. Without
+    // this, a locked/dozing phone can suspend exactly when one track ends,
+    // before the completion callback starts the next one.
+    private var playbackWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -129,7 +134,10 @@ class PlayerService : Service() {
             }
         }
         // If we were (re)started while something plays, go foreground now.
-        if (player.playing.value) pushNotification(true)
+        if (player.playing.value) {
+            setPlaybackWakeLock(true)
+            pushNotification(true)
+        }
         return START_STICKY
     }
 
@@ -142,6 +150,7 @@ class PlayerService : Service() {
 
     override fun onDestroy() {
         player.flushPlaybackTelemetry()
+        setPlaybackWakeLock(false)
         session?.release()
         session = null
         scope.cancel()
@@ -152,9 +161,28 @@ class PlayerService : Service() {
         if (player.queueFlow.value.isEmpty()) player.refreshQueue()
     }
 
+    private fun setPlaybackWakeLock(held: Boolean) {
+        try {
+            if (held) {
+                if (playbackWakeLock == null) {
+                    playbackWakeLock = getSystemService(PowerManager::class.java)
+                        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Hathor:Playback")
+                        .apply { setReferenceCounted(false) }
+                }
+                if (playbackWakeLock?.isHeld != true) playbackWakeLock?.acquire()
+            } else {
+                playbackWakeLock?.takeIf { it.isHeld }?.release()
+            }
+        } catch (e: Exception) {
+            // The overlay must never take playback down.
+            Log.w(TAG, "playback wake lock failed: ${e.message}")
+        }
+    }
+
     private fun onPlaybackChanged(playing: Boolean) {
         if (playing == lastPlaying) return
         lastPlaying = playing
+        setPlaybackWakeLock(playing)
         updatePlaybackState()
         pushNotification(playing)
     }

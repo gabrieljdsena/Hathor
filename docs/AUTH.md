@@ -74,8 +74,9 @@ Client tests:
   checks.
 - Desktop `desktop-v1.0.7` — build 8, `1.0.7-hathor`; dedicated login screen and
   GitHub Releases update checks.
-- Android `android-v0.4.32` — code 35, `0.4.32-hathor`; dedicated login screen,
-  show/hide password, and GitHub Releases updates.
+- Android `android-v0.4.33` — code 36, `0.4.33-hathor`; dedicated login screen,
+  show/hide password, GitHub Releases updates, and locked-screen auto-advance
+  with a playback wake lock.
   Older clients keep the server/SMB channel.
 
 ## Remaining

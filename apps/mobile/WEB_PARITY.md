@@ -557,3 +557,5 @@ Decided 2026-11-14 (P0.3). Revisit only if the product direction changes.
 | 2026-11-28 | **Media notification progress** | Publish MediaSession playback position about once per second (and immediately on seeks) so the notification/media control bar tracks the app; refresh the player position when the Activity resumes. |
 
 | 2026-11-29 | **Startup ANR / half-loaded UI** | Move yt-dlp/FFmpeg binary unpacking off the main thread, gate downloads on engine readiness, publish library rows progressively during the first scan, stop animated loading skeletons, and make the first-run sync prompt dismissible / file-aware. |
+
+| 2026-12-05 | **Locked-screen auto-advance** | Hold a partial playback wake lock while the foreground service is playing, and trust the current MediaPlayer's completion callback even when the device reports a reset/incorrect position. The 200 ms monitor also treats a stopped stream as ended after a grace period. |

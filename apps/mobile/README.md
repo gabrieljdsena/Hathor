@@ -281,7 +281,7 @@ The server library can also be re-pulled.
 ### Compile & publish (work PC)
 
 1. Bump `versionCode` (strictly increasing) and `versionName` in
-   `app/build.gradle.kts` — e.g. `35` / `0.4.32-hathor`.
+   `app/build.gradle.kts` — e.g. `36` / `0.4.33-hathor`.
 2. Confirm `local.properties` has `sdk.dir`. `API_BASE_URL` / `API_TOKEN` are
    only optional build-time defaults now; users can sign in or enter an API
    key in Settings. Do not commit `local.properties`.
@@ -319,7 +319,7 @@ apps/mobile/
   settings.gradle.kts / build.gradle.kts / gradle.properties
   gradle/libs.versions.toml          dependency catalog
   app/
-    build.gradle.kts                 applicationId com.musicplayer.android, version 0.4.32-hathor
+    build.gradle.kts                 applicationId com.musicplayer.android, version 0.4.33-hathor
     src/main/AndroidManifest.xml     INTERNET + foreground-service permissions, PlayerService
     src/main/java/com/musicplayer/android/
       MainActivity.kt / PlayerApp.kt application entry, yt-dlp + FFmpeg init
