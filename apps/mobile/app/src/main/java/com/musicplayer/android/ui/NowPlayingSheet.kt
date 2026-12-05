@@ -400,6 +400,17 @@ fun NowPlayingSheet(
                             onClick = { player.jumpTo(i); queueMenuIndex = null },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Play from here") }
+                        if (player.isPodcastFile?.invoke(f) != true) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    queueMenuIndex = null
+                                    scope.launch {
+                                        SongReplaceRequest.open(metadata.metaFor(f))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Replace") }
+                        }
                         androidx.compose.material3.OutlinedButton(
                             onClick = { player.removeAt(i); queueMenuIndex = null },
                             enabled = i != index,

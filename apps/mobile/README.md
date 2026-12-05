@@ -12,6 +12,13 @@ and web.
 
 - **Library** — Home dashboard, All Songs list with search and sort, Daily Mix,
   artist/album views, per-song menu (play, queue, edit, playlists, delete)
+- **Replace** — every song menu can download a different YouTube source and
+  swap only the audio bytes + YouTube link. Title, artist, album, year, genre,
+  cover, lyrics, playlists, history and download date stay; the filename is
+  unchanged. Candidates come from the same YouTube search as Download, with
+  inline audio preview. A replacement auto-pushes that one song when sync is
+  configured; remote replacements win on pull/push unless a local replacement
+  is still pending.
 - **Playback** — foreground `PlayerService` (media-playback type) with queue,
   shuffle/repeat and a Now Playing sheet; audio previews via `PreviewPlayer`
 - **YouTube downloads** — on-device YouTube → 320kbps MP3 using the real yt-dlp
@@ -176,7 +183,7 @@ with `reactivecircus/android-emulator-runner` if you need it.
 
 The phone updates itself from **public GitHub Releases** — no Play Store and no
 Web API login/API key. The old server `/api/v1/app/latest` endpoint and SMB APK
-drop remain for builds older than `0.4.30`.
+drop remain for builds older than `0.4.32`.
 
 ### Release feed
 
@@ -281,7 +288,7 @@ The server library can also be re-pulled.
 ### Compile & publish (work PC)
 
 1. Bump `versionCode` (strictly increasing) and `versionName` in
-   `app/build.gradle.kts` — e.g. `33` / `0.4.30-hathor`.
+   `app/build.gradle.kts` — e.g. `36` / `0.4.33-hathor`.
 2. Confirm `local.properties` has `sdk.dir`. `API_BASE_URL` / `API_TOKEN` are
    only optional build-time defaults now; users can sign in or enter an API
    key in Settings. Do not commit `local.properties`.
@@ -319,7 +326,7 @@ apps/mobile/
   settings.gradle.kts / build.gradle.kts / gradle.properties
   gradle/libs.versions.toml          dependency catalog
   app/
-    build.gradle.kts                 applicationId com.musicplayer.android, version 0.4.30-hathor
+    build.gradle.kts                 applicationId com.musicplayer.android, version 0.4.33-hathor
     src/main/AndroidManifest.xml     INTERNET + foreground-service permissions, PlayerService
     src/main/java/com/musicplayer/android/
       MainActivity.kt / PlayerApp.kt application entry, yt-dlp + FFmpeg init
@@ -350,12 +357,16 @@ appear in source. Empty values disable server features.
   cursor persists in the `hathor` prefs, advancing only on full success),
   upserts into Room, applies server tombstones (rows + bytes), adopts the
   mix, downloads missing files byte-identical under exact server filenames.
-  One bad row never aborts.
+  Existing songs whose remote YouTube link changed are treated as remote
+  replacements: the server bytes are downloaded, local metadata is reapplied,
+  and only the link changes. One bad row never aborts.
 - **Push** (`data/SyncRepository.kt` + `data/remote/RemoteWriter.kt`,
   Settings Push button): rows + tombstones via `POST /api/v1/sync/import`,
   missing bytes via `PUT /api/v1/sync/files/{file}`, tombstones cleared only
   on server accept. Step-by-step progress, summary and errors surface
-  through `SyncState`.
+  through `SyncState`. Before a push, remote replacement links are applied
+  locally unless a local replacement is pending; pending replacement bytes
+  are uploaded before the row import so the new link and bytes land together.
 - Push/pull are 1:1 with desktop `services/api_sync.py`. No scheduler
   anywhere: pull is first-run prompt + Pull button, push is the Push button
   (manual-only, like desktop).
@@ -364,9 +375,9 @@ appear in source. Empty values disable server features.
 
 The app builds and both test suites pass (JVM/Robolectric + Compose). Sync,
 local playback/downloads, metadata, playlists, podcasts, Artists/Albums,
-Discover and AI DJ are wired. AI DJ v1 uses the text brief and server-selected
-batches; server voice clips/transcription are not played yet. Cross-device
-resume is still pending.
+Discover, AI DJ and song-source Replace are wired. AI DJ v1 uses the text brief
+and server-selected batches; server voice clips/transcription are not played
+yet. Cross-device resume is still pending.
 
 `WEB_PARITY.md` tracks the web→mobile gap backlog and what remains
 (runtime Web API, Discover, AI DJ and cross-device resume are implemented;

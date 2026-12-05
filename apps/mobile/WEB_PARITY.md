@@ -553,3 +553,11 @@ Decided 2026-11-14 (P0.3). Revisit only if the product direction changes.
 | 2026-11-23 | **Release** | Android `0.4.24-hathor` (27) published with both auth modes; auth edge-case fixes in `0.4.25-hathor` (28). |
 | 2026-11-23 | **GitHub update source** | Mobile `0.4.26` and desktop `1.0.3` read public GitHub Releases (`android-v*` / `desktop-v*`, dev channel), pick the highest `versionCode`, and verify the asset digest/SHA256SUMS. The old server/SMB channel remains for older clients. |
 | 2026-11-23 | **Dedicated login screens** | Desktop gets the web-styled full-screen gate; Android gets a matching Compose gate with the app logo. Both add show/hide password, Keystore/keyring token storage, and move sign-in out of Settings. |
+
+| 2026-11-28 | **Media notification progress** | Publish MediaSession playback position about once per second (and immediately on seeks) so the notification/media control bar tracks the app; refresh the player position when the Activity resumes. |
+
+| 2026-11-29 | **Startup ANR / half-loaded UI** | Move yt-dlp/FFmpeg binary unpacking off the main thread, gate downloads on engine readiness, publish library rows progressively during the first scan, stop animated loading skeletons, and make the first-run sync prompt dismissible / file-aware. |
+
+| 2026-12-05 | **Locked-screen auto-advance** | Hold a partial playback wake lock while the foreground service is playing, and trust the current MediaPlayer's completion callback even when the device reports a reset/incorrect position. The 200 ms monitor also treats a stopped stream as ended after a grace period. |
+
+| 2026-12-05 | **Replace song source** | Song menus (rows, Edit info, queue long-press) offer Replace: search YouTube from the same engine as Download, preview candidates inline, download to a temp file, swap the audio under the existing filename, reapply old tags/cover/genre, and update only `downloaded_link`. A replacement auto-pushes when configured. Pull/push apply remote replacements (remote wins unless a local replacement is pending), preserving local metadata. |

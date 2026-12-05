@@ -68,7 +68,9 @@ import com.musicplayer.android.ui.LyricsScreen
 import com.musicplayer.android.ui.LoginScreen
 import com.musicplayer.android.ui.NowPlayingSheet
 import com.musicplayer.android.ui.PlaylistsScreen
+import com.musicplayer.android.ui.ReplaceSongDialog
 import com.musicplayer.android.ui.SettingsScreen
+import com.musicplayer.android.ui.SongReplaceRequest
 import com.musicplayer.android.ui.StartupSplashScreen
 import com.musicplayer.android.ui.SyncProgress
 import com.musicplayer.android.ui.UpdateDialog
@@ -81,6 +83,7 @@ import com.musicplayer.android.ui.theme.HathorTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -105,6 +108,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var player: PlayerManager
     private lateinit var previewPlayer: PreviewPlayer
     private lateinit var aiDjController: AiDjController
+    /** Invalidates older background queue builds after a newer row tap. */
+    @Volatile private var playRequestGen = 0
 
     companion object {
         const val DEFAULT_TEST_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -148,7 +153,7 @@ class MainActivity : ComponentActivity() {
         queueRepo = PlayerApp.instance.queueRepo
         syncRepo = PlayerApp.instance.syncRepo
         updateRepo = PlayerApp.instance.updateRepo
-        metadataRepo = MetadataRepository(this, engine)
+        metadataRepo = PlayerApp.instance.metadataRepo
         playlistRepo = PlaylistRepository(this, metadataRepo)
         historyRepo = HistoryRepository(this, metadataRepo)
         lyricsRepo = LyricsRepository(this)
@@ -293,12 +298,17 @@ class MainActivity : ComponentActivity() {
                         val started = System.currentTimeMillis()
                         // The scan must outlive the splash timeout so a large
                         // first library still populates the persistent cache.
-                        val refreshJob = CoroutineScope(Dispatchers.IO).launch {
+                        CoroutineScope(Dispatchers.IO).launch {
                             runCatching { metadataRepo.refreshLibraryIfStale() }
                         }
-                        withTimeoutOrNull(5_000L) { refreshJob.join() }
+                        // Release as soon as the cached/first snapshot is
+                        // available. Waiting for the whole scan made the app
+                        // look frozen before the library screen appeared.
+                        withTimeoutOrNull(1_500L) {
+                            metadataRepo.library.first { it.isNotEmpty() }
+                        }
                         val elapsed = System.currentTimeMillis() - started
-                        if (elapsed < 500L) delay(500L - elapsed)
+                        if (elapsed < 300L) delay(300L - elapsed)
                         android.util.Log.i(
                             "HathorStartup",
                             "splash released after ${System.currentTimeMillis() - started} ms"
@@ -317,6 +327,7 @@ class MainActivity : ComponentActivity() {
                     val syncState by syncRepo.state.collectAsState()
                     val updateState by updateRepo.state.collectAsState()
                     val updateDialogVisible by updateRepo.dialogVisible.collectAsState()
+                    val replaceSong by SongReplaceRequest.song.collectAsState()
                     val downloaderStatus by PlayerApp.instance.downloaderStatus.collectAsState()
                     val wallpaper by settingsRepo.background.collectAsState()
                     var syncProgress by remember { mutableStateOf<SyncProgress?>(null) }
@@ -338,13 +349,20 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     // Desktop on_start(): first run (empty library) + remote
-                    // configured -> ask whether to load from it. One-shot,
-                    // non-dismissable, like the SweetAlert2 prompt.
-                    LaunchedEffect(Unit) {
+                    // configured -> ask whether to load from it. One-shot and
+                    // dismissible here: a modal that ignores outside taps
+                    // makes a populated library look frozen.
+                    LaunchedEffect(showSplash) {
+                        if (showSplash) return@LaunchedEffect
                         launch(Dispatchers.IO) {
                             val prefs = getSharedPreferences("hathor", MODE_PRIVATE)
                             val empty = try {
-                                AppDatabase.get(applicationContext).songDao().getAll().isEmpty()
+                                val noRows = AppDatabase.get(applicationContext)
+                                    .songDao().getAll().isEmpty()
+                                val noFiles = engine.outputDir().listFiles { f ->
+                                    f.isFile && f.extension.equals("mp3", ignoreCase = true)
+                                }?.isEmpty() != false
+                                noRows && noFiles
                             } catch (_: Exception) {
                                 false
                             }
@@ -793,7 +811,7 @@ class MainActivity : ComponentActivity() {
                     // so nothing ever waits on downloads here.
                     if (showFirstRun) {
                         AlertDialog(
-                            onDismissRequest = {},
+                            onDismissRequest = { dismissFirstRun() },
                             title = { Text("Sync Server Found") },
 
                             text = {
@@ -833,6 +851,14 @@ class MainActivity : ComponentActivity() {
                             onRetry = updateRepo::retry,
                         )
                     }
+                    replaceSong?.let { song ->
+                        ReplaceSongDialog(
+                            song = song,
+                            repo = PlayerApp.instance.replaceRepo,
+                            metadata = metadataRepo,
+                            onDismiss = { SongReplaceRequest.clear() },
+                        )
+                    }
                     if (showLoginGate) {
                         LoginScreen(
                             initialUrl = authView?.url.orEmpty(),
@@ -868,6 +894,9 @@ class MainActivity : ComponentActivity() {
      * Corrupt/legacy rows degrade gracefully, never crash.
      */
     private suspend fun restorePlayback() {
+        // Activity recreation must not tear down an already-live queue that
+        // the foreground service is still playing.
+        if (player.current.value != null) return
         val dir = engine.outputDir()
         val podDir = try {
             PlayerApp.instance.podcastsDir
@@ -1009,6 +1038,14 @@ class MainActivity : ComponentActivity() {
         source: com.musicplayer.android.playback.PlaybackSource?
     ) {
         previewPlayer.stop()
+        // Start the tapped song immediately. Resolving a whole view (All
+        // Songs can be thousands of rows) used to happen first, so the row
+        // rippled but audio stayed silent long enough to look frozen.
+        val tapped = resolveFileByName(fileName)
+        if (!tapped.exists()) return
+        val request = ++playRequestGen
+        player.playFileImmediate(tapped)
+
         CoroutineScope(Dispatchers.IO).launch {
             val queue: List<File> = when {
                 !playlistFiles.isNullOrEmpty() ->
@@ -1021,14 +1058,13 @@ class MainActivity : ComponentActivity() {
 
                 else -> generalLibraryFiles()
             }
-            val idx = queue.indexOfFirst { it.name == fileName }.coerceAtLeast(0)
-            if (queue.isEmpty()) {
-                val single = resolveFileByName(fileName)
-                withContext(Dispatchers.Main) { player.playFile(single) }
-            } else {
+            // A newer tap owns playback now; drop this stale build quietly.
+            if (request != playRequestGen) return@launch
+            if (queue.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
-                    if (idx in queue.indices) player.playFiles(queue, idx)
-                    else player.playFiles(queue, 0)
+                    if (request == playRequestGen) {
+                        player.replaceQueuePreservingPlayback(queue, tapped)
+                    }
                 }
             }
             // Persist the playback context backend-side (desktop _persist_source).
@@ -1088,6 +1124,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Activity recreation/backgrounding must not leave the player bar on
+        // its last pre-background frame.
+        if (::player.isInitialized) {
+            player.refreshPosition()
+        }
         // The unknown-apps settings page has no result callback; retry when
         // the user returns and the permission is now granted.
         if (::updateRepo.isInitialized) updateRepo.onResume()

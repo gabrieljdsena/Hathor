@@ -12,6 +12,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import com.musicplayer.android.MainActivity
 import com.musicplayer.android.PlayerApp
@@ -40,6 +41,12 @@ class PlayerService : Service() {
     private var cachedArtist: String? = null
     private var cachedArt: Bitmap? = null
     private var lastPlaying: Boolean? = null
+    private var lastSessionPositionUpdate = 0L
+    private var lastSessionPosition = -1
+    // A foreground service does not keep the CPU awake by itself. Without
+    // this, a locked/dozing phone can suspend exactly when one track ends,
+    // before the completion callback starts the next one.
+    private var playbackWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -58,7 +65,10 @@ class PlayerService : Service() {
 
                 override fun onSkipToNext() = player.next()
                 override fun onSkipToPrevious() = player.prev()
-                override fun onSeekTo(pos: Long) = player.seekTo(pos.toInt())
+                override fun onSeekTo(pos: Long) {
+                    player.seekTo(pos.toInt())
+                    updatePlaybackState()
+                }
             })
             isActive = true
         }
@@ -68,6 +78,23 @@ class PlayerService : Service() {
         // ForegroundServiceDidNotStartInTime while tags/artwork resolve.
         startForeground(NOTIF_ID, buildNotification(player.playing.value))
         scope.launch { player.playing.collect { onPlaybackChanged(it) } }
+        // Keep the system media control/notification progress moving. The
+        // MediaSession only sees state snapshots, so publishing just on
+        // play/pause/track changes leaves the notification bar at 0:00.
+        scope.launch {
+            player.positionMs.collect { pos ->
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastSessionPositionUpdate >= 1000 ||
+                    kotlin.math.abs(pos - lastSessionPosition) >= 1500
+                ) {
+                    lastSessionPositionUpdate = now
+                    lastSessionPosition = pos
+                    // Only the position changed: never republish metadata or
+                    // the album-art bitmap from the one-second ticker.
+                    updatePlaybackState()
+                }
+            }
+        }
         scope.launch {
             player.current.collect { file ->
                 scope.launch(Dispatchers.IO) {
@@ -107,7 +134,10 @@ class PlayerService : Service() {
             }
         }
         // If we were (re)started while something plays, go foreground now.
-        if (player.playing.value) pushNotification(true)
+        if (player.playing.value) {
+            setPlaybackWakeLock(true)
+            pushNotification(true)
+        }
         return START_STICKY
     }
 
@@ -120,6 +150,7 @@ class PlayerService : Service() {
 
     override fun onDestroy() {
         player.flushPlaybackTelemetry()
+        setPlaybackWakeLock(false)
         session?.release()
         session = null
         scope.cancel()
@@ -130,14 +161,39 @@ class PlayerService : Service() {
         if (player.queueFlow.value.isEmpty()) player.refreshQueue()
     }
 
+    private fun setPlaybackWakeLock(held: Boolean) {
+        try {
+            if (held) {
+                if (playbackWakeLock == null) {
+                    playbackWakeLock = getSystemService(PowerManager::class.java)
+                        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Hathor:Playback")
+                        .apply { setReferenceCounted(false) }
+                }
+                if (playbackWakeLock?.isHeld != true) playbackWakeLock?.acquire()
+            } else {
+                playbackWakeLock?.takeIf { it.isHeld }?.release()
+            }
+        } catch (e: Exception) {
+            // The overlay must never take playback down.
+            Log.w(TAG, "playback wake lock failed: ${e.message}")
+        }
+    }
+
     private fun onPlaybackChanged(playing: Boolean) {
         if (playing == lastPlaying) return
         lastPlaying = playing
-        updateSession()
+        setPlaybackWakeLock(playing)
+        updatePlaybackState()
         pushNotification(playing)
     }
 
+    /** Full refresh: track changed, or metadata/artwork just resolved. */
     private fun updateSession() {
+        updateMetadata()
+        updatePlaybackState()
+    }
+
+    private fun updateMetadata() {
         // Never let a flaky OS overlay break playback of a loaded song.
         try {
             val s = session ?: return
@@ -148,10 +204,24 @@ class PlayerService : Service() {
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, player.durationMs.value.toLong())
             cachedArt?.let { md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
             s.setMetadata(md.build())
-            val state = if (player.playing.value) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
+        } catch (e: Exception) {
+            Log.w(TAG, "overlay metadata update failed (playback unaffected): ${e.message}")
+        }
+    }
+
+    private fun updatePlaybackState() {
+        // Never let a flaky OS overlay break playback of a loaded song.
+        try {
+            val s = session ?: return
+            val playing = player.playing.value
+            val state = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
             s.setPlaybackState(
                 PlaybackState.Builder()
-                    .setState(state, player.positionMs.value.toLong(), 1f)
+                    .setState(
+                        state,
+                        player.positionMs.value.toLong(),
+                        if (playing) 1f else 0f
+                    )
                     .setActions(
                         PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
                             PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or

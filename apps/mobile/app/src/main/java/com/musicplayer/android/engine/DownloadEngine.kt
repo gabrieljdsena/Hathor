@@ -49,6 +49,9 @@ class DownloadEngine(private val context: Context) {
         processId: String? = null,
         outDir: File? = null
     ): Result<File> = withContext(Dispatchers.IO) {
+        // Native engine init runs off-main; downloads wait for it instead of
+        // racing an uninitialized yt-dlp/FFmpeg.
+        (context.applicationContext as com.musicplayer.android.PlayerApp).engineReady.await()
         // Per-call reporter (queue jobs pass their own); default keeps the
         // shared flow the single-download screen observes.
         val report: (Float) -> Unit = onProgress ?: { _progress.value = it }
@@ -201,6 +204,7 @@ class DownloadEngine(private val context: Context) {
      */
     suspend fun getAudioStreamUrl(url: String, processId: String? = null): Result<String> =
         withContext(Dispatchers.IO) {
+            (context.applicationContext as com.musicplayer.android.PlayerApp).engineReady.await()
             val target = url.trim()
             if (target.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("Empty URL"))
@@ -245,6 +249,7 @@ class DownloadEngine(private val context: Context) {
      */
     suspend fun searchYouTube(query: String, limit: Int = 5): Result<List<YtResult>> =
         withContext(Dispatchers.IO) {
+            (context.applicationContext as com.musicplayer.android.PlayerApp).engineReady.await()
             val q = query.trim()
             if (q.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("Empty search"))

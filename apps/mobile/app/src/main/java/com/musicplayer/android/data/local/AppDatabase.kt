@@ -210,6 +210,11 @@ interface SongDao {
     @Query("UPDATE Songs SET downloaded_link = :link, date_download = :date WHERE file = :file")
     suspend fun updateDownloadedLink(file: String, link: String, date: String)
 
+    // Audio replacement keeps every other column (notably date_download);
+    // only the YouTube source changes.
+    @Query("UPDATE Songs SET downloaded_link = :link WHERE file = :file")
+    suspend fun updateDownloadedLinkOnly(file: String, link: String?)
+
     @Query("DELETE FROM Song_Playlist WHERE song_file = :file")
     suspend fun deleteLinks(file: String)
 

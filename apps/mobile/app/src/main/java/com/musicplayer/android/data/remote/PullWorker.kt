@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.musicplayer.android.PlayerApp
 import com.musicplayer.android.data.local.AppDatabase
 import com.musicplayer.android.data.remote.RemoteSync.summary
 import com.musicplayer.android.engine.DownloadEngine
@@ -25,7 +26,12 @@ class PullWorker(
             val context = applicationContext
             val db = AppDatabase.get(context)
             val engine = DownloadEngine(context)
-            val report = RemoteSync.pullNow(db, engine, context) { step, done, total ->
+            val report = RemoteSync.pullNow(
+                db,
+                engine,
+                context,
+                metadata = PlayerApp.instance.metadataRepo,
+            ) { step, done, total ->
                 setProgress(
                     workDataOf(
                         "step" to step,

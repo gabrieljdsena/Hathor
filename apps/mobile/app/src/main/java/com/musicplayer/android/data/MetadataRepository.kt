@@ -108,6 +108,9 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
      */
     suspend fun refreshLibrary(force: Boolean = true, maxAgeMs: Long = REFRESH_TTL_MS) =
         withContext(Dispatchers.IO) {
+        // Screen mounts use the stale check; never make them queue behind a
+        // full startup scan. The StateFlow will fill in when that scan lands.
+        if (!force && refreshMutex.isLocked) return@withContext
         refreshMutex.withLock {
             val outDir = engine.outputDir()
             val startedAt = SystemClock.elapsedRealtime()
@@ -141,31 +144,56 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
                 }
             }
             val dates = db.songDao().getAll().associate { it.file to it.dateDownload }
+            // Paint the last known library immediately (Room cache, no file
+            // opens). The scan below validates it in the background; without
+            // this the first UI frame after launch can look empty for the
+            // duration of a large library scan.
+            if (_library.value.isEmpty() && persisted.isNotEmpty()) {
+                val cachedSnapshot = persisted.values.asSequence()
+                    .filter { it.path.startsWith(prefix) }
+                    .map { entry ->
+                        val meta = entry.toSongMeta()
+                        meta.copy(dateDownload = dates[meta.file])
+                    }
+                    .sortedBy { it.file }
+                    .toList()
+                if (cachedSnapshot.isNotEmpty()) _library.value = cachedSnapshot
+            }
             // First scan after install/migration still has to open every file.
             // A small worker pool keeps a large library from being serialized
-            // behind one MediaMetadataRetriever at a time.
+            // behind one MediaMetadataRetriever at a time. Publish in small
+            // chunks so the first rows appear immediately instead of waiting
+            // for a 1000-file scan to finish under a spinner.
             val gate = Semaphore(PARALLEL_METADATA_READS)
-            val scanned: List<Pair<SongMeta, MetadataCacheEntity?>> = coroutineScope {
-                files.map { f ->
-                    async(Dispatchers.IO) {
-                        gate.withPermit {
-                            val lm = f.lastModified()
-                            val len = f.length()
-                            val cached = synchronized(metaCache) { metaCache[f.absolutePath] }
-                            if (cached != null && cached.lastModified == lm && cached.length == len) {
-                                cached.meta.copy(dateDownload = dates[f.name]) to null
-                            } else {
-                                val m = readMeta(f).copy(dateDownload = dates[f.name])
-                                // Cache without the DB date (it can change w/o file change).
-                                val metaOnly = m.copy(dateDownload = null)
-                                synchronized(metaCache) {
-                                    metaCache[f.absolutePath] = CacheEntry(lm, len, metaOnly)
+            val hadSnapshot = _library.value.isNotEmpty()
+            val scanned = ArrayList<Pair<SongMeta, MetadataCacheEntity?>>(files.size)
+            for (chunk in files.chunked(50)) {
+                val part = coroutineScope {
+                    chunk.map { f ->
+                        async(Dispatchers.IO) {
+                            gate.withPermit {
+                                val lm = f.lastModified()
+                                val len = f.length()
+                                val cached = synchronized(metaCache) { metaCache[f.absolutePath] }
+                                if (cached != null && cached.lastModified == lm && cached.length == len) {
+                                    cached.meta.copy(dateDownload = dates[f.name]) to null
+                                } else {
+                                    val m = readMeta(f).copy(dateDownload = dates[f.name])
+                                    // Cache without the DB date (it can change w/o file change).
+                                    val metaOnly = m.copy(dateDownload = null)
+                                    synchronized(metaCache) {
+                                        metaCache[f.absolutePath] = CacheEntry(lm, len, metaOnly)
+                                    }
+                                    m to metaOnly.toCacheEntity(f.absolutePath, lm, len)
                                 }
-                                m to metaOnly.toCacheEntity(f.absolutePath, lm, len)
                             }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+                scanned += part
+                if (!hadSnapshot) {
+                    _library.value = scanned.map { it.first }.sortedBy { it.file }
+                }
             }
             val fresh = scanned.map { it.first }
             val updates = scanned.mapNotNull { it.second }
@@ -352,6 +380,17 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
         return coverArtFor(File(dir, song.file), maxWidthPx)
     }
 
+    /** Genre tag for the replacement path (not part of SongMeta). */
+    suspend fun genreFor(file: File): String? = withContext(Dispatchers.IO) {
+        try {
+            AudioFileIO.read(file).tag?.getFirst(FieldKey.GENRE)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            Log.w(TAG, "genre read failed for ${file.name}: ${e.message}")
+            null
+        }
+    }
+
     /**
      * Mirror of update_song_metadata(): write tags, optionally drop the cover,
      * update Room title/artist. Returns true on success, false with status set.
@@ -461,7 +500,10 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
         album: String,
         year: String,
         genre: String?,
-        cover: ByteArray?
+        cover: ByteArray?,
+        // Replacement path: the old file had no cover/genre, so the new
+        // source's values must be cleared rather than left in place.
+        removeCover: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             val target = File(engine.outputDir(), fileName)
@@ -475,8 +517,9 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
             tag.setField(FieldKey.ARTIST, artist)
             tag.setField(FieldKey.ALBUM, album)
             tag.setField(FieldKey.YEAR, year)
-            if (!genre.isNullOrBlank()) {
-                tag.setField(FieldKey.GENRE, genre)
+            if (genre != null) {
+                if (genre.isBlank()) tag.deleteField(FieldKey.GENRE)
+                else tag.setField(FieldKey.GENRE, genre)
             }
             if (cover != null) {
                 tag.deleteArtworkField()
@@ -488,6 +531,8 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
                 } finally {
                     tmp.delete()
                 }
+            } else if (removeCover) {
+                tag.deleteArtworkField()
             }
             audio.commit()
             synchronized(coverCache) {

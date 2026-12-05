@@ -5,6 +5,7 @@ import android.util.Log
 import com.musicplayer.android.data.ArtworkRepository
 import com.musicplayer.android.data.MetadataRepository
 import com.musicplayer.android.data.QueueRepository
+import com.musicplayer.android.data.SongReplaceRepository
 import com.musicplayer.android.data.SyncRepository
 import com.musicplayer.android.data.api.SyncConfig
 import com.musicplayer.android.data.update.UpdateRepository
@@ -16,6 +17,7 @@ import com.musicplayer.android.playback.PreviewPlayer
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,6 +64,13 @@ class PlayerApp : Application() {
         private set
     lateinit var syncRepo: SyncRepository
         private set
+    // Shared metadata cache: the library UI, queue auto-tagger and Replace
+    // all see the same rows after a byte swap.
+    lateinit var metadataRepo: MetadataRepository
+        private set
+    // Replace flow: search/preview/download + metadata-preserving swap.
+    lateinit var replaceRepo: SongReplaceRepository
+        private set
     /** App-scoped sideload updater (downloads survive activity recreation). */
     lateinit var updateRepo: UpdateRepository
         private set
@@ -82,6 +91,13 @@ class PlayerApp : Application() {
         private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Completes once yt-dlp/FFmpeg initialization has finished (success or
+     * failure). Download paths await this instead of blocking the main thread
+     * while the native binaries are unpacked.
+     */
+    internal val engineReady = CompletableDeferred<Unit>()
 
     /**
      * yt-dlp self-update (desktop _check_update_ytdlp_once, adapted: the
@@ -133,27 +149,35 @@ class PlayerApp : Application() {
             Log.w(TAG, "Could not force UTF-8 ID3 encoding: ${e.message}")
         }
         // Metadata/artwork repos feed the queue's auto-tagger (built first).
-        val metadataRepo = MetadataRepository(this, downloadEngine)
+        metadataRepo = MetadataRepository(this, downloadEngine)
         val artworkRepo = ArtworkRepository()
-        try {
-            YoutubeDL.getInstance().init(this)
-            FFmpeg.getInstance().init(this) // required for -x / --audio-format
-            _engineState.value = EngineState.Ready(
-                YoutubeDL.getInstance().version(this) ?: "unknown"
-            )
-            Log.i(TAG, "yt-dlp engine ready")
-        } catch (e: YoutubeDLException) {
-            Log.e(TAG, "Failed to initialize youtubedl-android", e)
-            val reason = e.message ?: e.toString()
-            _engineState.value = EngineState.Failed(reason)
-            _downloaderStatus.value = DownloaderStatus.Failed(null, reason)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize youtubedl-android", e)
-            val reason = e.message ?: e.toString()
-            _engineState.value = EngineState.Failed(reason)
-            _downloaderStatus.value = DownloaderStatus.Failed(null, reason)
+        // yt-dlp/FFmpeg init unpacks native binaries and can take seconds.
+        // Never do that on the main thread: keep the first UI frame fast and
+        // let download/update paths await [engineReady] instead.
+        appScope.launch {
+            try {
+                YoutubeDL.getInstance().init(this@PlayerApp)
+                FFmpeg.getInstance().init(this@PlayerApp) // required for -x / --audio-format
+                _engineState.value = EngineState.Ready(
+                    YoutubeDL.getInstance().version(this@PlayerApp) ?: "unknown"
+                )
+                Log.i(TAG, "yt-dlp engine ready")
+            } catch (e: YoutubeDLException) {
+                Log.e(TAG, "Failed to initialize youtubedl-android", e)
+                val reason = e.message ?: e.toString()
+                _engineState.value = EngineState.Failed(reason)
+                _downloaderStatus.value = DownloaderStatus.Failed(null, reason)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize youtubedl-android", e)
+                val reason = e.message ?: e.toString()
+                _engineState.value = EngineState.Failed(reason)
+                _downloaderStatus.value = DownloaderStatus.Failed(null, reason)
+            } finally {
+                engineReady.complete(Unit)
+            }
         }
         ytdlpUpdate = appScope.launch {
+            engineReady.await()
             downloaderMutex.withLock { updateDownloaderLocked() }
         }
         queueRepo = QueueRepository(
@@ -162,14 +186,23 @@ class PlayerApp : Application() {
             metadata = metadataRepo,
             artwork = artworkRepo,
             startGate = {
-                // Gate the first pump on any updater run (max 3 min, then proceed).
+                // Gate the first pump on engine init/updater (max 3 min, then proceed).
                 withTimeoutOrNull(180_000) {
+                    engineReady.await()
                     ytdlpUpdate.join()
                     downloaderMutex.withLock { }
                 }
             }
         )
-        syncRepo = SyncRepository(this, downloadEngine)
+        syncRepo = SyncRepository(this, downloadEngine, metadata = metadataRepo)
+        replaceRepo = SongReplaceRepository(
+            this,
+            downloadEngine,
+            metadataRepo,
+            player,
+            previewPlayer,
+            syncRepo,
+        )
         syncRepo.scheduleHistoryPush()
     }
 
@@ -193,6 +226,7 @@ class PlayerApp : Application() {
             return
         }
         appScope.launch {
+            engineReady.await()
             downloaderMutex.withLock { updateDownloaderLocked() }
         }
     }

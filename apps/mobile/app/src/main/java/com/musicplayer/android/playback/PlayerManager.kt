@@ -20,15 +20,33 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
+ * True when the current stream has reached its end. The ticker uses this as
+ * a backup for a missing completion callback: some devices reset
+ * [MediaPlayer.getCurrentPosition] to 0 at completion, so a player that is no
+ * longer playing after a short grace period must count as ended even when its
+ * position no longer looks close to the duration.
+ */
+internal fun hasReachedStreamEnd(
+    posMs: Int,
+    durationMs: Int,
+    isPlaying: Boolean,
+    wallElapsedMs: Long
+): Boolean {
+    if (durationMs > 0 && posMs >= 0 && posMs >= durationMs - 300) return true
+    return !isPlaying && wallElapsedMs >= 1_000
+}
+
+/**
  * Local playback with gapless handoff + crossfade (desktop playback.py
  * crossfade/gapless engine port).
  *
  * Gapless handoff is always on, independent of crossfade: the active
  * player's end-of-stream callback advances the instant a track ends, and a
- * 200ms monitor backs it up. Both paths are guarded so stale/duplicate end
- * signals can neither skip nor stop tracks (an advance requires the elapsed
- * play time to have actually reached duration - 0.5s; an idle stream is
- * never stopped just to reload it).
+ * 200ms monitor backs it up. Stale callbacks are rejected by player identity
+ * and prepare generation; a completion from the current player is trusted
+ * even when the device reports an inaccurate position. The monitor also
+ * treats a stopped player as ended after a short grace period, covering
+ * devices that reset currentPosition to 0 at completion.
  *
  * Crossfade (auto-advance only; manual next/prev stay instant): dual-output
  * model — the active player plus one dedicated fade player. Near track end
@@ -86,7 +104,11 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
     // player to become current.
     private var switchingTrack: Boolean = false
     // Invalidates an in-flight prepare when a newer play/restore starts.
-    private var prepareGen: Int = 0
+    // The completion callback reads it from the MediaPlayer thread.
+    @Volatile private var prepareGen: Int = 0
+    // Track whose MediaPlayer.prepare() is still in flight. Queue replacement
+    // must anchor on this, not on the previous _current track.
+    private var pendingFile: File? = null
     // Wall-clock play-time base for end guards (desktop last_play_time).
     private var trackStartWallMs: Long = 0L
     private var startOffsetMs: Int = 0
@@ -284,6 +306,28 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         playAt(startIndex.coerceIn(files.indices))
     }
 
+    /**
+     * Swap in a fully resolved queue after the fast tap path has already
+     * started audio on [target]. The current track is kept at its new index
+     * so a background queue build can never restart or seek the song the user
+     * just opened.
+     */
+    fun replaceQueuePreservingPlayback(files: List<File>, target: File) {
+        if (files.isEmpty()) return
+        // If playback already moved (next/prev) while the queue was building,
+        // anchor on the live/pending track instead of dragging it back.
+        val keep = pendingFile ?: _current.value ?: target
+        val keepIndex = files.indexOfFirst { it.absolutePath == keep.absolutePath }
+        if (keepIndex < 0) return
+        queue = files
+        _queueFlow.value = files
+        unshuffled = files
+        shuffled = false
+        _shuffleFlow.value = false
+        setIndex(keepIndex)
+        onQueueChanged?.invoke(files)
+    }
+
     /** Restore a persisted queue without autoplay (desktop opening behavior). */
     fun prepareFiles(files: List<File>, startIndex: Int = 0) {
         if (files.isEmpty()) return
@@ -402,10 +446,34 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         autoIndexClaim = -1
     }
 
+    private fun clearPending(file: File) {
+        if (pendingFile?.absolutePath == file.absolutePath) pendingFile = null
+    }
+
     fun playFile(file: File) {
         val i = queue.indexOfFirst { it.absolutePath == file.absolutePath }
         if (i >= 0) playAt(i)
         else playFiles(listOf(file), 0)
+    }
+
+    /**
+     * Row-tap fast path: start audio without announcing/persisting the
+     * provisional one-track queue. The caller replaces it with the fully
+     * resolved view queue moments later, so only that final queue is saved.
+     */
+    fun playFileImmediate(file: File) {
+        val i = queue.indexOfFirst { it.absolutePath == file.absolutePath }
+        if (i >= 0) {
+            playAt(i)
+            return
+        }
+        queue = listOf(file)
+        _queueFlow.value = queue
+        unshuffled = queue
+        shuffled = false
+        _shuffleFlow.value = false
+        setIndex(0)
+        playAt(0)
     }
 
     /** Pause if playing (preview handoff); no-op otherwise. */
@@ -506,10 +574,33 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         }
     }
 
+    /**
+     * Re-read the live MediaPlayer position. Used when the Activity resumes so
+     * the visible bar cannot stay on a stale pre-background value.
+     */
+    fun refreshPosition() {
+        val p = player ?: return
+        val pos = try {
+            p.currentPosition
+        } catch (_: Exception) {
+            return
+        }
+        if (pos >= 0) {
+            _positionMs.value = pos
+            val dur = try {
+                p.duration
+            } catch (_: Exception) {
+                0
+            }
+            if (dur > 0) _durationMs.value = dur
+        }
+    }
+
     fun release() {
         notifyPlaybackStopped()
         switchingTrack = false
         prepareGen++
+        pendingFile = null
         stopTicker()
         cancelCrossfade()
         try {
@@ -609,6 +700,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
     private fun playAt(i: Int) {
         val file = queue.getOrNull(i) ?: return
         val prepare = ++prepareGen
+        pendingFile = file
         notifyPlaybackStopped()
         switchingTrack = true
         onPlaybackStarting?.invoke()
@@ -625,7 +717,10 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                 val mp = MediaPlayer()
                 mp.setDataSource(file.absolutePath)
                 mp.prepare()
-                mp.setOnCompletionListener { guardedOnCompletion(it) }
+                // A newer play invalidates this player's end signal, so a
+                // callback already queued from the previous track cannot
+                // advance the new one a second time.
+                mp.setOnCompletionListener { if (prepare == prepareGen) guardedOnCompletion(it) }
                 withContext(Dispatchers.Main) {
                     // A newer play/restore wins; release this stale instance.
                     if (prepare != prepareGen) {
@@ -635,7 +730,8 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                         }
                         return@withContext
                     }
-                    if (index != i) {
+                    if (queue.getOrNull(index)?.absolutePath != file.absolutePath) {
+                        clearPending(file)
                         try {
                             mp.release()
                         } catch (_: Exception) {
@@ -665,6 +761,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                     }
                     _playing.value = true
                     switchingTrack = false
+                    clearPending(file)
                     startTicker()
                     onTrackChanged?.invoke(file.name)
                     refreshChapters(file, seekFirst = pending == null)
@@ -673,6 +770,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                 Log.e(TAG, "play failed: ${file.name}", e)
                 withContext(Dispatchers.Main) {
                     if (prepare == prepareGen) {
+                        clearPending(file)
                         switchingTrack = false
                         _playing.value = false
                         stopTicker()
@@ -686,6 +784,7 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
     private fun prepareAt(i: Int) {
         val file = queue.getOrNull(i) ?: return
         val prepare = ++prepareGen
+        pendingFile = file
         notifyPlaybackStopped()
         switchingTrack = true
         cancelCrossfade()
@@ -700,7 +799,10 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                 val mp = MediaPlayer()
                 mp.setDataSource(file.absolutePath)
                 mp.prepare()
-                mp.setOnCompletionListener { guardedOnCompletion(it) }
+                // A newer play invalidates this player's end signal, so a
+                // callback already queued from the previous track cannot
+                // advance the new one a second time.
+                mp.setOnCompletionListener { if (prepare == prepareGen) guardedOnCompletion(it) }
                 withContext(Dispatchers.Main) {
                     if (prepare != prepareGen) {
                         try {
@@ -709,7 +811,8 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                         }
                         return@withContext
                     }
-                    if (index != i) {
+                    if (queue.getOrNull(index)?.absolutePath != file.absolutePath) {
+                        clearPending(file)
                         try {
                             mp.release()
                         } catch (_: Exception) {
@@ -727,12 +830,14 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                     stampStart(0)
                     _playing.value = false
                     switchingTrack = false
+                    clearPending(file)
                     refreshChapters(file, seekFirst = false)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "prepare failed: ${file.name}", e)
                 withContext(Dispatchers.Main) {
                     if (prepare == prepareGen) {
+                        clearPending(file)
                         switchingTrack = false
                         _playing.value = false
                         stopTicker()
@@ -776,10 +881,13 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         startOffsetMs + (SystemClock.elapsedRealtime() - trackStartWallMs)
 
     /**
-     * End-of-stream watcher: a live ramp owns the track ending (finish it
-     * instead of advancing twice); stale/duplicate signals are ignored
-     * unless the elapsed play time really reached duration - 0.5s. An idle
-     * stream is never stopped just to reload it.
+     * End-of-stream handler: a live ramp owns the track ending (finish it
+     * instead of advancing twice). A completion callback from the current
+     * player is authoritative. Some devices report 0 or an inaccurate
+     * currentPosition at completion, and rejecting those signals leaves
+     * auto-advance permanently stuck; position is logged for diagnosis only.
+     * Stale callbacks are filtered by player identity plus the
+     * per-prepare generation captured in the listener.
      */
     private fun guardedOnCompletion(mp: MediaPlayer) {
         if (isRamping()) {
@@ -791,12 +899,11 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
         if (cur !== mp) return // stale player instance
         val dur = try { mp.duration } catch (_: Exception) { 0 }
         val pos = try { mp.currentPosition } catch (_: Exception) { -1 }
-        val reached = if (dur > 0 && pos >= 0) {
-            pos >= dur - 500
-        } else {
-            wallElapsedMs() >= (if (dur > 0) dur - 500 else 0) && wallElapsedMs() > 1000
-        }
-        if (!reached) return
+        Log.i(
+            TAG,
+            "track completed: ${_current.value?.name ?: "?"} " +
+                "(dur=$dur pos=$pos wall=${wallElapsedMs()})"
+        )
         autoAdvance()
     }
 
@@ -1022,21 +1129,24 @@ class PlayerManager(appContext: Context, private val musicDir: () -> File) {
                                 dur
                             )
                         }
-                        if (dur > 0 && pos >= 0) {
-                            if (!rampAlive() && isRamping()) {
-                                // Orphaned ramp can never wedge the handoff.
-                                cancelCrossfade()
-                            } else if (!isRamping()) {
-                                if (pos >= dur - 300) {
-                                    // Monitor backup for a missed end callback.
-                                    autoAdvance()
-                                } else {
-                                    maybeStartCrossfade(pos, dur)
-                                    maybeChapterSkip(pos)
-                                }
+                        if (!rampAlive() && isRamping()) {
+                            // Orphaned ramp can never wedge the handoff.
+                            cancelCrossfade()
+                        } else if (!isRamping()) {
+                            val isPlaying = try {
+                                p.isPlaying
+                            } catch (_: Exception) {
+                                true
                             }
-                            // While ramping, end-detection defers to the ramp.
+                            if (hasReachedStreamEnd(pos, dur, isPlaying, wallElapsedMs())) {
+                                // Monitor backup for a missed end callback.
+                                autoAdvance()
+                            } else if (dur > 0 && pos >= 0) {
+                                maybeStartCrossfade(pos, dur)
+                                maybeChapterSkip(pos)
+                            }
                         }
+                        // While ramping, end-detection defers to the ramp.
                     }
                 } catch (_: Exception) {
                 }

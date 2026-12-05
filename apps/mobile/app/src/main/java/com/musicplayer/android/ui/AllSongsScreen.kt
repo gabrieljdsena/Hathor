@@ -85,7 +85,7 @@ fun AllSongsScreen(
     var editSong by remember { mutableStateOf<SongMeta?>(null) }
     var playlistSong by remember { mutableStateOf<SongMeta?>(null) }
 
-    LaunchedEffect(Unit) { repo.refreshLibrary() }
+    LaunchedEffect(Unit) { repo.refreshLibraryIfStale() }
     // Deep-link entry (e.g. history artist link): open once, then consume.
     LaunchedEffect(initialArtist) {
         if (!initialArtist.isNullOrBlank()) {
@@ -406,6 +406,15 @@ fun SongMenuDialog(
                         onClick = { onEdit(); onDismiss() },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Edit info") }
+                }
+                if (!song.isPodcast) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            SongReplaceRequest.open(song)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Replace") }
                 }
                 if (onPlaylists != null) {
                     androidx.compose.material3.OutlinedButton(

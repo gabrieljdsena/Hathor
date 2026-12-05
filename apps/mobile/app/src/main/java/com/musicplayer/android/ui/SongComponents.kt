@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -267,6 +268,18 @@ internal fun EditSongDialog(
                     ) {
                         Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                         Text(if (lookingUp) "…" else " Find")
+                    }
+                    if (!song.isPodcast) {
+                        FilledTonalButton(
+                            onClick = {
+                                onDismiss()
+                                SongReplaceRequest.open(song)
+                            },
+                            enabled = !busy
+                        ) {
+                            Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(" Replace")
+                        }
                     }
                 }
                 if (pendingCover != null) {

@@ -2,12 +2,14 @@
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "android-v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (blank = android-v<versionName>)"
+        description: "Release tag (blank = android-v<versionName without -hathor>)"
         required: false
         type: string
 
@@ -15,12 +17,128 @@ permissions:
   contents: write
 
 jobs:
+  guard:
+    name: Verify main-only release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      ref: ${{ steps.verify.outputs.ref }}
+      tag: ${{ steps.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'push' && github.ref || 'main' }}
+
+      - name: Verify release commit is on main
+        id: verify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          tag=""
+          ref="$WORKFLOW_REF"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$WORKFLOW_REF_NAME" != "main" ]; then
+              echo "::error::Release workflow must be dispatched from main (got $WORKFLOW_REF_NAME)."
+              exit 1
+            fi
+            if [ -n "$INPUT_TAG" ]; then
+              tag="$INPUT_TAG"
+              ref="refs/tags/$tag"
+              git fetch --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
+            else
+              ref="refs/heads/main"
+            fi
+          elif [ "$WORKFLOW_REF_TYPE" = "tag" ]; then
+            tag="$WORKFLOW_REF_NAME"
+          fi
+
+          case "$tag" in
+            ""|android-v*) ;;
+            *)
+              echo "::error::Unexpected release tag '$tag' (expected android-v*)."
+              exit 1
+              ;;
+          esac
+
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          sha="$(git rev-parse HEAD)"
+          if [ -n "$tag" ]; then
+            sha="$(git rev-parse "${tag}^{commit}")"
+          fi
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error::Release commit $sha is not reachable from origin/main."
+            echo "::error::Create the tag on a commit merged into main; develop never publishes."
+            exit 1
+          fi
+
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Verified $tag at $sha (reachable from origin/main)."
+
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    needs: guard
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
+
+      - name: Resolve tag and skip existing releases
+        id: version
+        shell: bash
+        env:
+          GUARD_TAG: ${{ needs.guard.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version_name="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' apps/mobile/app/build.gradle.kts | head -1)"
+          test -n "$version_name"
+          tag_version="${version_name%-hathor}"
+          expected_tag="android-v${tag_version}"
+          if [ -n "$GUARD_TAG" ] && [ "$GUARD_TAG" != "$expected_tag" ]; then
+            echo "::error::Release tag $GUARD_TAG does not match $expected_tag."
+            exit 1
+          fi
+          release_tag="${GUARD_TAG:-$expected_tag}"
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${release_tag}")"
+          case "$status" in
+            200) should_release="false"; echo "Release $release_tag already exists; skipping." ;;
+            404) should_release="true" ;;
+            *)
+              echo "::error::Could not check release $release_tag (HTTP $status)."
+              exit 1
+              ;;
+          esac
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "should_release=$should_release" >> "$GITHUB_OUTPUT"
+
   android:
     name: Signed APK
     runs-on: ubuntu-latest
+    needs: [guard, version]
+    if: needs.version.outputs.should_release == 'true'
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
 
       - uses: actions/setup-java@v6
         with:
@@ -68,6 +186,8 @@ jobs:
       - name: Verify and stage APK
         working-directory: apps/mobile
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           apk="app/build/outputs/apk/release/app-release.apk"
@@ -75,6 +195,12 @@ jobs:
           version_code="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)"
           version_name="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)"
           test -n "$version_code" && test -n "$version_name"
+          tag_version="${version_name%-hathor}"
+          expected_tag="android-v${tag_version}"
+          if [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "$expected_tag" ]; then
+            echo "::error::Release tag $RELEASE_TAG does not match $expected_tag."
+            exit 1
+          fi
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$apk"
           mkdir -p dist
           cp "$apk" "dist/hathor-android-${version_code}-${version_name}.apk"
@@ -91,9 +217,12 @@ jobs:
   publish:
     name: Publish GitHub release
     runs-on: ubuntu-latest
-    needs: android
+    needs: [guard, version, android]
+    if: needs.version.outputs.should_release == 'true'
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -103,21 +232,17 @@ jobs:
       - name: Resolve tag
         id: tag
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ]; then
-            tag="${{ github.ref_name }}"
-          elif [ -n "${{ inputs.tag }}" ]; then
-            tag="${{ inputs.tag }}"
-          else
-            version_name="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' apps/mobile/app/build.gradle.kts | head -1)"
-            tag="android-v$version_name"
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          test -n "$RELEASE_TAG"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: Hathor Android ${{ steps.tag.outputs.tag }}
           body: |
             Signed Hathor Android APK for sideload/update.
