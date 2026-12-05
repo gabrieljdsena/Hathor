@@ -796,6 +796,7 @@
     <script src="./js/download-batch.js"></script>
     <script src="./js/chunked-list.js"></script>
     <script src="./js/discover-preview.js"></script>
+    <script src="./js/replace-song.js"></script>
     <script src="./js/ai-dj-voice.js"></script>
     <script src="./js/ai-dj-recorder.js"></script>
     <script src="./js/ai-dj-state.js"></script>
@@ -3947,6 +3948,13 @@
                 const songPath = contextMenuDataPath;
                 if (typeof window.openEditModal === 'function') window.openEditModal(songPath);
                 contextMenu.classList.add("hidden");
+            } else if (e.target.closest("#bento-replace-btn")) {
+                e.stopPropagation();
+                const songPath = contextMenuDataPath;
+                contextMenu.classList.add("hidden");
+                if (songPath && !songPath.IsPodcast && typeof window.openReplaceModal === 'function') {
+                    window.openReplaceModal(songPath);
+                }
             } else if (e.target.closest("#bento-add-playlist-btn")) {
                 e.stopPropagation();
                 const songPath = contextMenuDataPath;
@@ -4760,6 +4768,14 @@
                 </path>
             </svg>
             Edit Info
+        </button>
+        <button id="bento-replace-btn"
+            class="w-full text-left px-4 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white transition-colors flex items-center gap-2">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                    d="M7 7h9m0 0-3-3m3 3-3 3M17 17H8m0 0 3 3m-3-3 3-3" />
+            </svg>
+            Replace
         </button>
         <button id="bento-add-queue-btn"
             class="w-full text-left px-4 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white transition-colors flex items-center gap-2">

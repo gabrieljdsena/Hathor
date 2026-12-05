@@ -136,8 +136,11 @@ class MusicDownloader:
             'format': 'bestaudio/best',
         }
         try:
+            target = search_query.strip()
+            if not target.startswith(("http://", "https://")):
+                target = f"ytsearch1:{target}"
             with YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(f"ytsearch1:{search_query}", download=False)
+                info = ydl.extract_info(target, download=False)
                 if not info:
                     return None
                 if info.get('entries'):
@@ -194,7 +197,7 @@ class MusicDownloader:
         return dest
 
     def download_song(self, search, progress_callback=None, dest_path=None, is_podcast=False,
-                        target_filename=None):
+                        target_filename=None, skip_metadata=False):
         self._check_update_ytdlp_once()
 
         # Resolve FFmpeg from PATH, the auto-downloaded copy, or the bundle --
@@ -259,9 +262,9 @@ class MusicDownloader:
             if progress_callback:
                 progress_callback({'status': 'processing_metadata'})
 
-            if is_podcast:
-                # Podcasts keep the uploader's own title/author: no iTunes
-                # song-match (it mangles episode names) and no artwork fetch.
+            if is_podcast or skip_metadata:
+                # Podcasts keep the uploader's own title/author. Replace also
+                # skips the song matcher: the caller reapplies the old tags.
                 metadata = {
                     'title': info.get('title', ''),
                     'artist': info.get('uploader', '')
@@ -279,7 +282,7 @@ class MusicDownloader:
                         'artist': info.get('uploader', '')
                     }
 
-            if is_podcast:
+            if is_podcast or skip_metadata:
                 # With no pull target the yt-dlp filename (<id>_<YouTube-title>.mp3)
                 # is final, byte-identical to what the Android app produces for
                 # the same URL, so both libraries stay in sync.

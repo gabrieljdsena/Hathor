@@ -69,9 +69,10 @@ Client tests:
 
 ## Releases
 
-- Desktop `desktop-v1.0.8` — build 9, `1.0.8-hathor`; Linux one-command installer,
-  corrected sidebar icons, dedicated login screen and GitHub Releases update
-  checks.
+- Desktop `desktop-v1.0.9` — build 10, `1.0.9-hathor`; song-source Replace with
+  candidate preview and sync-aware conflict handling, plus the Linux one-command
+  installer, corrected sidebar icons, dedicated login screen and GitHub Releases
+  update checks.
 - Desktop `desktop-v1.0.7` — build 8, `1.0.7-hathor`; dedicated login screen and
   GitHub Releases update checks.
 - Android `android-v0.4.33` — code 36, `0.4.33-hathor`; dedicated login screen,

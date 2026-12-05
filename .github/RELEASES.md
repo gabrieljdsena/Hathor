@@ -57,12 +57,12 @@ The desktop release workflow builds both artifacts and publishes them to one
 GitHub Release. The normal path is the automatic main-merge flow above.
 
 ```bash
-git tag desktop-v1.0.8
-git push origin desktop-v1.0.8
+git tag desktop-v1.0.9
+git push origin desktop-v1.0.9
 ```
 
 Or run **Actions → Release desktop → Run workflow** from `main` and provide a tag such as
-`desktop-v1.0.8`.
+`desktop-v1.0.9`.
 
 Artifacts:
 

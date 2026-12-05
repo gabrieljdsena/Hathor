@@ -48,8 +48,11 @@ import logging
 import os
 import sqlite3
 import urllib.parse
+import uuid
 
 from contextlib import closing
+
+import settings
 
 from .auth_session import get_auth_session
 from .hathor_api import HathorApi, HathorApiError
@@ -243,6 +246,24 @@ def _pending_files(snap, library):
     return pending
 
 
+def decide_song_sync_action(local_exists, local_link, remote_link, pending_local):
+    """Replacement conflict policy shared by pull and push.
+
+    A local replacement that has not been uploaded wins. Otherwise a
+    different non-empty remote link means another device replaced the song,
+    so the remote bytes/link win. Matching links only fill missing bytes.
+    """
+    if pending_local:
+        return "keep_local_pending"
+    if not local_exists:
+        return "insert"
+    remote = str(remote_link or "").strip()
+    local = str(local_link or "").strip()
+    if remote and remote != local:
+        return "remote_replacement"
+    return "download_if_missing"
+
+
 def _norm_section(rows, mapping):
     """Map one delta section's rows to local snake_case field names."""
     normed = []
@@ -348,9 +369,12 @@ def write_cursor(db_path, cursor, library="all"):
 
 
 class ApiSyncClient:
-    def __init__(self, db_path, timeout=30, auth_session=None):
+    def __init__(self, db_path, timeout=30, auth_session=None, api=None):
         self.db_path = db_path
         self.timeout = timeout
+        # Optional owning Api instance: lets pull/push replacements stop and
+        # resume playback around the Windows file swap.
+        self.api = api
         session = auth_session or get_auth_session(db_path)
         self.auth = session
         if session.configured():
@@ -436,23 +460,46 @@ class ApiSyncClient:
 
         added = {"songs": 0, "podcasts": 0}
         downloaded = {"songs": 0, "podcasts": 0}
+        replacements = []
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with closing(sqlite3.connect(self.db_path)) as conn:
                 self._ensure_tables(conn)
                 self._apply_deletions(
                     conn, snap.get("deletions") or [], library)
                 if library in ("all", "songs"):
+                    pending_local = self._pending_replacements(conn)
+                    replacements = self._find_replacements(
+                        conn, snap.get("songs") or [], pending_local)
                     added["songs"] = self._merge_songs(
                         conn, snap.get("songs") or [])
                 if library in ("all", "podcasts"):
                     added["podcasts"] = self._merge_podcasts(
                         conn, snap.get("podcasts") or [])
                 self._merge_rest(conn, snap)
+                conn.commit()
         except Exception as e:
             _log.exception("pull(%s): local DB merge failed", library)
             message = f"Error syncing to local DB: {e}"
             _emit_progress(progress, library, "error", message=message)
             return message
+
+        # Remote replacements win unless the file has an unpushed local
+        # replacement. Existing bytes are swapped in place with local tags
+        # preserved; missing files are handled after the download loop below.
+        replacements_applied = 0
+        replacements_failed = 0
+        existing_replacements = [r for r in replacements if r.get("exists")]
+        if existing_replacements:
+            _emit_progress(progress, library, "merging",
+                           message="Applying remote replacements...")
+        for item in existing_replacements:
+            try:
+                self._replace_from_server(item["file"], item["downloaded_link"])
+                replacements_applied += 1
+            except Exception as exc:
+                replacements_failed += 1
+                _log.warning("pull(%s): replacement failed for %s: %s",
+                             library, item["file"], exc)
 
         # Fetch missing bytes straight from the server (exact filenames).
         # The pending list also drives the progress bar, so the denominator
@@ -474,12 +521,43 @@ class ApiSyncClient:
             _emit_progress(progress, library, "error", message=str(e))
             raise
 
-        write_cursor(self.db_path, snap.get("cursor", ""), library)
+        # Missing files that were also remote replacements: the byte stream
+        # above landed them, so adopt the new link now.
+        for item in replacements:
+            if item.get("exists"):
+                continue
+            try:
+                local_path = os.path.join(settings.path, item["file"])
+                if not os.path.isfile(local_path):
+                    replacements_failed += 1
+                    continue
+                with closing(sqlite3.connect(self.db_path)) as conn:
+                    conn.execute(
+                        "UPDATE Songs SET downloaded_link = ?, loudness_db = NULL "
+                        "WHERE file = ?",
+                        (item["downloaded_link"], item["file"]),
+                    )
+                    conn.commit()
+                replacements_applied += 1
+            except Exception as exc:
+                replacements_failed += 1
+                _log.warning("pull(%s): link update failed for %s: %s",
+                             library, item["file"], exc)
+
+        if replacements_failed == 0:
+            write_cursor(self.db_path, snap.get("cursor", ""), library)
+        else:
+            _log.warning("pull(%s): not advancing cursor: %d replacement(s) failed",
+                         library, replacements_failed)
         if library == "songs":
             msg = (
                 f"Synced {added['songs']} new audio tracks from server. "
                 f"Downloaded {downloaded['songs']} files."
             )
+            if replacements_applied:
+                msg += f" Applied {replacements_applied} replacement(s)."
+            if replacements_failed:
+                msg += f" {replacements_failed} replacement(s) failed; retry Pull."
         elif library == "podcasts":
             msg = (
                 f"Synced {added['podcasts']} new podcasts from server. "
@@ -490,6 +568,10 @@ class ApiSyncClient:
                 f"Synced {added['songs']} new songs from server. "
                 f"Downloaded {downloaded['songs']} files."
             )
+            if replacements_applied:
+                msg += f" Applied {replacements_applied} replacement(s)."
+            if replacements_failed:
+                msg += f" {replacements_failed} replacement(s) failed; retry Pull."
             if added["podcasts"] or downloaded["podcasts"]:
                 msg += (
                     f" Podcasts: {added['podcasts']} new entries, "
@@ -581,9 +663,96 @@ class ApiSyncClient:
             conn.commit()
         return len(rows)
 
+    def apply_remote_replacements_before_push(self, library="songs"):
+        """Apply changed remote links without pulling unrelated library state."""
+        library = normalize_library(library)
+        if library == "podcasts":
+            return 0
+        import settings
+
+        cursor = read_cursor(self.db_path, library)
+        snap = _filter_snapshot(
+            _norm_snapshot(self.get_delta(cursor)), library
+        )
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            self._ensure_tables(conn)
+            conn.commit()
+            pending = self._pending_replacements(conn)
+            replacements = self._find_replacements(
+                conn, snap.get("songs") or [], pending
+            )
+        applied = 0
+        for item in replacements:
+            filename = item["file"]
+            link = item["downloaded_link"]
+            if item.get("exists"):
+                self._replace_from_server(filename, link)
+            else:
+                if not self._fetch_missing(settings.path, filename, "songs"):
+                    raise ApiSyncError(
+                        f"Could not download remote replacement: {filename}"
+                    )
+                with closing(sqlite3.connect(self.db_path)) as conn:
+                    conn.execute(
+                        "UPDATE Songs SET downloaded_link = ?, loudness_db = NULL "
+                        "WHERE file = ?",
+                        (link, filename),
+                    )
+                    conn.commit()
+            applied += 1
+        if applied:
+            _log.info("push(%s): applied %d remote replacement(s) first",
+                      library, applied)
+        return applied
+
     def push_once(self, library="all"):
         library = normalize_library(library)
         _log.info("push(%s) start", library)
+
+        # Resolve remote replacements before collecting the payload, otherwise
+        # this device's old link would overwrite a newer remote replacement.
+        # Only replacement rows are touched here; Push must not apply remote
+        # tombstones or unrelated library edits (that is what Pull is for).
+        if library in ("all", "songs"):
+            try:
+                self.apply_remote_replacements_before_push(library)
+            except Exception as exc:
+                _log.exception("push(%s): pre-push replacement check failed", library)
+                return f"Error preparing push: {exc}"
+
+        pending_links = {}
+        try:
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                self._ensure_tables(conn)
+                conn.commit()
+                pending_files = self._pending_replacements(conn)
+                stale = []
+                for filename in pending_files:
+                    row = conn.execute(
+                        "SELECT downloaded_link FROM Songs WHERE file = ?",
+                        (filename,),
+                    ).fetchone()
+                    if row is not None and row[0]:
+                        pending_links[filename] = row[0]
+                    else:
+                        stale.append(filename)
+                if stale:
+                    self._clear_pending_replacements(conn, stale)
+                    conn.commit()
+        except Exception as exc:
+            _log.exception("push(%s): reading pending replacements failed", library)
+            return f"Error reading pending replacements: {exc}"
+
+        # The server already has these filenames, so missing_files cannot
+        # detect the new bytes. Upload them before the import.
+        try:
+            for filename in pending_links:
+                if not self._upload_local_file(filename, "songs"):
+                    return f"Error: replacement file is missing locally: {filename}"
+        except ApiSyncError as exc:
+            _log.error("push(%s): replacement upload failed: %s", library, exc)
+            return f"Error uploading replacements: {exc}"
+
         try:
             payload = self._collect_local(library)
         except Exception as e:
@@ -663,8 +832,65 @@ class ApiSyncClient:
             msg = "Push complete: library rows sent to server."
         if uploaded:
             msg += f" Uploaded {uploaded} new file(s)."
-        _log.info("push(%s) done: uploaded=%d", library, uploaded)
+
+        if pending_links:
+            try:
+                with closing(sqlite3.connect(self.db_path)) as conn:
+                    for filename, link in pending_links.items():
+                        row = conn.execute(
+                            "SELECT downloaded_link FROM Songs WHERE file = ?",
+                            (filename,),
+                        ).fetchone()
+                        if row is not None and row[0] == link:
+                            self._clear_pending_replacements(conn, [filename])
+                    conn.commit()
+            except Exception as exc:
+                _log.warning("push(%s): clearing replacement markers failed: %s",
+                             library, exc)
+            msg += f" Uploaded {len(pending_links)} replacement(s)."
+
+        _log.info("push(%s) done: uploaded=%d replacements=%d",
+                  library, uploaded, len(pending_links))
         return msg
+
+    def push_replacement(self, filename):
+        """Upload one replaced file and import only its Songs row."""
+        filename = os.path.basename(str(filename or ""))
+        if not filename:
+            raise ApiSyncError("Invalid replacement filename.")
+        try:
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                self._ensure_tables(conn)
+                conn.commit()
+                row = conn.execute(
+                    "SELECT file, downloaded_link, title, date_download, artist "
+                    "FROM Songs WHERE file = ?", (filename,)
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise ApiSyncError(f"Could not read song row: {exc}") from exc
+        if row is None or not row[1]:
+            raise ApiSyncError("The replacement has no YouTube link yet.")
+        if not self._upload_local_file(filename, "songs"):
+            raise ApiSyncError(f"Replacement file is missing locally: {filename}")
+        payload = {"Songs": [{
+            "File": row[0],
+            "DownloadedLink": row[1],
+            "Title": row[2],
+            "DateDownloadUtc": _iso(row[3]),
+            "Artist": row[4],
+        }]}
+        self._request("POST", "/import", payload=payload)
+        try:
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                current = conn.execute(
+                    "SELECT downloaded_link FROM Songs WHERE file = ?", (filename,)
+                ).fetchone()
+                if current is not None and current[0] == row[1]:
+                    self._clear_pending_replacements(conn, [filename])
+                conn.commit()
+        except sqlite3.Error as exc:
+            _log.warning("replacement marker clear failed: %s", exc)
+        return True
 
     def _collect_local(self, library="all"):
         """Local rows shaped as the server's SyncSnapshot (PascalCase keys,
@@ -806,8 +1032,84 @@ class ApiSyncClient:
             "CREATE TABLE IF NOT EXISTS Podcast_Chapters (id INTEGER PRIMARY KEY AUTOINCREMENT, podcast_file varchar(255) NOT NULL, name varchar(255) NOT NULL, start_secs real NOT NULL, end_secs real NULL)",
             "CREATE INDEX IF NOT EXISTS idx_podcast_chapters_file ON Podcast_Chapters(podcast_file, start_secs)",
             "CREATE TABLE IF NOT EXISTS Daily_Mix (mix_date varchar(10) PRIMARY KEY, song_files text not null, created_at datetime default CURRENT_TIMESTAMP)",
+            "CREATE TABLE IF NOT EXISTS Song_Replace_Pending (file varchar(255) PRIMARY KEY, created_at datetime default CURRENT_TIMESTAMP)",
         ):
             conn.execute(ddl)
+
+    @staticmethod
+    def _pending_replacements(conn):
+        try:
+            return {
+                str(row[0])
+                for row in conn.execute("SELECT file FROM Song_Replace_Pending")
+                if row and row[0]
+            }
+        except sqlite3.OperationalError:
+            return set()
+
+    @staticmethod
+    def _clear_pending_replacements(conn, files):
+        files = [str(f) for f in files if f]
+        if files:
+            conn.executemany(
+                "DELETE FROM Song_Replace_Pending WHERE file = ?",
+                [(f,) for f in files],
+            )
+
+    def _find_replacements(self, conn, songs, pending):
+        """Remote replacement rows that should win over the local bytes."""
+        import settings
+
+        found = []
+        for row in songs or []:
+            file = str(row.get("file") or "")
+            remote = str(row.get("downloaded_link") or "")
+            if not file or not remote:
+                continue
+            local = conn.execute(
+                "SELECT downloaded_link FROM Songs WHERE file = ?", (file,)
+            ).fetchone()
+            if local is None:
+                continue
+            action = decide_song_sync_action(
+                True, local[0], remote, file in pending
+            )
+            if action != "remote_replacement":
+                continue
+            found.append({
+                "file": file,
+                "downloaded_link": remote,
+                "exists": os.path.isfile(os.path.join(settings.path, file)),
+            })
+        return found
+
+    def _replace_from_server(self, filename, link):
+        """Fetch server bytes for an existing file and preserve local tags."""
+        import settings
+
+        service = getattr(self.api, "song_replace", None)
+        if service is None:
+            raise ApiSyncError("Replacement service is unavailable.")
+        temp_dir = os.path.join(settings.path, ".replace-tmp")
+        os.makedirs(temp_dir, exist_ok=True)
+        temp = os.path.join(temp_dir, uuid.uuid4().hex + ".mp3")
+        try:
+            self.client.stream_to_file(
+                self._sync_path("/files/" + urllib.parse.quote(filename)),
+                temp,
+                query={"library": "songs"},
+                timeout=120,
+            )
+            service.replace_from_server(filename, temp, link)
+        except HathorApiError as exc:
+            if exc.status == 404:
+                raise ApiSyncError(SERVER_MISSING) from exc
+            raise ApiSyncError(f"File download failed: {exc.message}") from exc
+        finally:
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
 
     @staticmethod
     def _merge_songs(conn, songs):

@@ -7,6 +7,11 @@ create table if not exists Songs(
     loudness_db real null
 );
 
+create table if not exists Song_Replace_Pending(
+    file varchar(255) PRIMARY KEY,
+    created_at datetime default CURRENT_TIMESTAMP
+);
+
 create table if not exists Podcasts(
     file varchar(255) PRIMARY KEY,
     downloaded_link varchar(255) null,

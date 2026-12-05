@@ -16,6 +16,7 @@ A Windows and Linux desktop music player with a native Python backend and a mode
 - **Daily Mix** — a fresh 50-song mix every day built from your listening history (favorites-weighted with room for discoveries).
 - **Podcasts / non-music audio** — a fully separate library (own folder, own tables) with its own view, per-episode menu, metadata editing, chapter marks with auto-skip, and two-way sync. Episodes can share the queue with songs in both directions.
 - **YouTube downloads** — search YouTube in-app and download audio as 320 kbps MP3 via `yt-dlp` + FFmpeg, with live progress in the UI. A Songs/Podcast toggle routes each download to the right library (podcast downloads skip the iTunes song-match).
+- **Replace song source** — right-click any song (or use Edit Info) to search YouTube for a replacement, preview candidates, and swap only the audio bytes and `downloaded_link`. The filename, full old ID3 tag/cover, playlists, lyrics, history and download date stay intact. Replacements auto-push when sync is configured; remote replacements win on pull/push unless a local replacement is still pending.
 - **Automatic metadata enrichment** — every song download looks up the matching track on the iTunes Search API and writes ID3 tags (`TIT2`, `TPE1`, `TALB`, `TDRC`, `TCON`, `APIC`) and renames the file to the cleaned title.
 - **Lyrics** — synced (LRC-style) and plain lyrics fetched per track, cached locally for offline use, with a Search/Replace panel (Web API candidates with lrclib fallback), per-song/chapter save and delete, an on-demand Romaji toggle (server romanizer with local `pykakasi` fallback), a per-song highlight-timing correction (±20 s, persisted), and a track-only fallback for artist-less songs.
 - **Playlists** — create/delete playlists, add songs to multiple playlists, attach custom cover art (downscaled to ≤800 px JPEG), remove covers, and play an entire playlist.
@@ -129,8 +130,8 @@ The build is emitted to `dist/Hathor/`.
 
 ```json
 {
-  "versionCode": 8,
-  "versionName": "1.0.8-hathor"
+  "versionCode": 10,
+  "versionName": "1.0.9-hathor"
 }
 ```
 
@@ -146,7 +147,9 @@ folder, copies `version.json` next to `Hathor.exe`, and creates
 `dist/hathor-desktop-<versionCode>-<versionName>.zip`. It refuses to package
 `music_player.db` or `hathor.log`.
 
-Push a `desktop-v<versionName>` tag; the GitHub workflow publishes the zip.
+Merge the version bump into `main`; the GitHub workflow creates the
+`desktop-v<version without -hathor>` tag and publishes the zip automatically.
+A manual tag is still supported as a fallback.
 The app reads the public release feed:
 
 ```http

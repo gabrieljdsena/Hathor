@@ -761,3 +761,4 @@ Suggested test matrix:
 | 2026-11-23 | **Web account login** | `services/auth_session.py` signs in through `/auth/login`, keeps access JWTs in memory, stores the rotating refresh token in the OS credential store, refreshes single-flight, and retries 401s. Settings has sign-in/out and the legacy API-key fallback. |
 | 2026-11-23 | **Desktop release** | `desktop-v1.0.2` publishes the Windows updater zip and portable Linux bundle with verified checksums. |
 | 2026-11-23 | **Auth rollout** | Windows build 3 `1.0.2-hathor` and Android `0.4.24-hathor` support both login and API-key modes. GitHub Release runs are tag-driven (`desktop-v*`, `android-v*`). |
+| 2026-12-05 | **Replace song source** | Bento/Edit Info Replace, YouTube search + audio preview, metadata-preserving byte swap under the same filename, link-only DB update, pending upload marker, auto-push and remote-wins pull/push conflict handling. |
