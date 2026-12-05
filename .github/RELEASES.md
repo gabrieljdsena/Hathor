@@ -4,9 +4,11 @@ Built binaries are published as **GitHub Releases**, not committed to git.
 The workflows attach checksum files and keep the repository history free of
 large APK/ZIP blobs.
 
-Tag pushes trigger from the tagged commit, so the `develop` line can publish
-without merging. The **Run workflow** button only appears after the workflow
-files reach the repository's default branch (`main`).
+**Releases are published only from `main`.** Both release workflows start with
+a guard that fetches `origin/main` and rejects any tag or manual dispatch whose
+commit is not reachable from `main`. `develop` stays the integration branch
+and never publishes directly. The **Run workflow** button only appears after
+the workflow files reach `main`.
 
 Current clients read these releases directly:
 
@@ -18,18 +20,51 @@ Current clients read these releases directly:
   filtering prereleases in the two updater clients once releases come from
   `main`.
 
+## Release flow (main only)
+
+1. Finish and test the version bump on `develop`.
+2. Merge `develop` into `main` and push it:
+
+   ```bash
+   git switch main
+   git pull --ff-only origin main
+   git merge --no-ff develop
+   git push origin main
+   ```
+
+3. Create the release tag on `main` and push it:
+
+   ```bash
+   git tag android-v0.4.33
+   git push origin android-v0.4.33
+   ```
+
+4. The guard verifies the tagged commit is an ancestor of `origin/main`; the
+   build runs only after that check passes.
+5. Keep `develop` aligned and continue development there:
+
+   ```bash
+   git switch develop
+   git merge --ff-only main
+   git push origin develop
+   ```
+
+A tag pushed from `develop` fails the guard. A manual **Run workflow** dispatch
+must be started from `main`; if a tag is supplied, that tag's commit must also
+be reachable from `main`.
+
 ## Desktop release (Windows + Linux)
 
 The desktop release workflow builds both artifacts and publishes them to one
 GitHub Release.
 
 ```bash
-git tag desktop-v1.0.7
-git push origin desktop-v1.0.7
+git tag desktop-v1.0.8
+git push origin desktop-v1.0.8
 ```
 
-Or run **Actions → Release desktop → Run workflow** and provide a tag such as
-`desktop-v1.0.7`.
+Or run **Actions → Release desktop → Run workflow** from `main` and provide a tag such as
+`desktop-v1.0.8`.
 
 Artifacts:
 
@@ -44,7 +79,7 @@ Artifacts:
 Recommended Linux install (per-user, no sudo for the app):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gabrieljdsena/Hathor/develop/apps/desktop/scripts/install-linux.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gabrieljdsena/Hathor/main/apps/desktop/scripts/install-linux.sh | bash
 ```
 
 The one-liner resolves the newest `desktop-v*` release (including prereleases),
@@ -66,11 +101,11 @@ already have the dependencies or use `install-linux.sh --install-deps`.
 ## Android release
 
 ```bash
-git tag android-v0.4.32
-git push origin android-v0.4.32
+git tag android-v0.4.33
+git push origin android-v0.4.33
 ```
 
-Or run **Actions → Release Android → Run workflow**.
+Or run **Actions → Release Android → Run workflow** from `main`.
 
 Artifacts:
 
