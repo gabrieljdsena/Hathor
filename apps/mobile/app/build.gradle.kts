@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.api.tasks.Copy
 
 plugins {
     id("com.android.application")
@@ -150,4 +151,34 @@ dependencies {
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+}
+
+// Robolectric normally downloads its Android runtime jars from Maven Central
+// inside the test JVM, which is flaky on CI. Resolve them through Gradle once,
+// copy them locally, and run Robolectric offline.
+//
+// 14-... is the @Config(sdk = [34]) test runtime. 15-... is also requested
+// while Robolectric loads the app package with its latest supported SDK.
+// Keep these in sync with the Robolectric version in libs.versions.toml.
+val robolectricAndroidAllVersions = listOf(
+    "14-robolectric-10818077-i7",
+    "15-robolectric-12650502-i7",
+)
+val robolectricAndroidAll by configurations.creating
+dependencies {
+    robolectricAndroidAllVersions.forEach { version ->
+        robolectricAndroidAll("org.robolectric:android-all-instrumented:$version")
+    }
+}
+val copyRobolectricAndroidAll = tasks.register<Copy>("copyRobolectricAndroidAll") {
+    from(robolectricAndroidAll)
+    into(layout.buildDirectory.dir("robolectric-android-all"))
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(copyRobolectricAndroidAll)
+    systemProperty("robolectric.offline", "true")
+    systemProperty(
+        "robolectric.dependency.dir",
+        layout.buildDirectory.dir("robolectric-android-all").get().asFile.absolutePath
+    )
 }
