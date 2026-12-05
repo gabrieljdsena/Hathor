@@ -380,6 +380,17 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
         return coverArtFor(File(dir, song.file), maxWidthPx)
     }
 
+    /** Genre tag for the replacement path (not part of SongMeta). */
+    suspend fun genreFor(file: File): String? = withContext(Dispatchers.IO) {
+        try {
+            AudioFileIO.read(file).tag?.getFirst(FieldKey.GENRE)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            Log.w(TAG, "genre read failed for ${file.name}: ${e.message}")
+            null
+        }
+    }
+
     /**
      * Mirror of update_song_metadata(): write tags, optionally drop the cover,
      * update Room title/artist. Returns true on success, false with status set.
@@ -489,7 +500,10 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
         album: String,
         year: String,
         genre: String?,
-        cover: ByteArray?
+        cover: ByteArray?,
+        // Replacement path: the old file had no cover/genre, so the new
+        // source's values must be cleared rather than left in place.
+        removeCover: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             val target = File(engine.outputDir(), fileName)
@@ -503,8 +517,9 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
             tag.setField(FieldKey.ARTIST, artist)
             tag.setField(FieldKey.ALBUM, album)
             tag.setField(FieldKey.YEAR, year)
-            if (!genre.isNullOrBlank()) {
-                tag.setField(FieldKey.GENRE, genre)
+            if (genre != null) {
+                if (genre.isBlank()) tag.deleteField(FieldKey.GENRE)
+                else tag.setField(FieldKey.GENRE, genre)
             }
             if (cover != null) {
                 tag.deleteArtworkField()
@@ -516,6 +531,8 @@ class MetadataRepository(context: Context, val engine: DownloadEngine) {
                 } finally {
                     tmp.delete()
                 }
+            } else if (removeCover) {
+                tag.deleteArtworkField()
             }
             audio.commit()
             synchronized(coverCache) {

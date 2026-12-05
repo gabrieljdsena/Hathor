@@ -33,9 +33,41 @@ object RemoteWriter {
     private val podcastTables =
         listOf("podcasts", "podcast_tags", "podcast_tag_links", "podcast_chapters")
 
-    data class PushReport(val rows: Int, val message: String)
+    data class PushReport(
+        val rows: Int,
+        val message: String,
+        val replacedUploads: Int = 0,
+    )
 
-    suspend fun pushSongs(db: AppDatabase, engine: DownloadEngine, api: SyncApi): PushReport {
+    suspend fun pushSongs(
+        db: AppDatabase,
+        engine: DownloadEngine,
+        api: SyncApi,
+        pendingReplacements: Set<String> = emptySet(),
+    ): PushReport {
+        // Replacements reuse the existing filename, so the server's
+        // missingFiles list cannot detect them. Upload the new bytes first,
+        // then import the new downloaded_link: the final state is consistent
+        // and a failed import leaves the marker for the next push.
+        var replacedUploads = 0
+        for (file in pendingReplacements) {
+            if (file.isBlank() || '/' in file || '\\' in file) continue
+            // A stale marker without a catalog row cannot carry the new link;
+            // skip it rather than creating a linkless server row.
+            if (db.songDao().getByFile(file) == null) {
+                Log.w(TAG, "Skipping replacement without a Songs row: $file")
+                continue
+            }
+            val src = engine.outputDir().resolve(file)
+            if (!src.exists()) {
+                throw IllegalStateException(
+                    "Replacement file is missing locally: $file. Restore it or replace again."
+                )
+            }
+            api.putFile(file, "songs", src)
+            replacedUploads++
+        }
+
         val payload = JSONObject()
         var rows = 0
         payload.put("Songs", JSONArray(db.songDao().getAll().map {
@@ -81,8 +113,13 @@ object RemoteWriter {
         }
         val uploaded = uploadMissing(api, engine.outputDir(), "songs", result)
         db.syncDeletionDao().clearTables(songTables)
-        return PushReport(rows, "Pushed $rows rows to sync server." +
-            (if (uploaded > 0) " Uploaded $uploaded file(s)." else ""))
+        return PushReport(
+            rows,
+            "Pushed $rows rows to sync server." +
+                (if (uploaded > 0) " Uploaded $uploaded file(s)." else "") +
+                (if (replacedUploads > 0) " Uploaded $replacedUploads replacement(s)." else ""),
+            replacedUploads,
+        )
     }
 
     suspend fun pushPodcasts(db: AppDatabase, engine: DownloadEngine, api: SyncApi): PushReport {
@@ -122,6 +159,10 @@ object RemoteWriter {
         .put("Title", title)
         .put("DateDownloadUtc", isoDate(localDate))
         .put("Artist", artist)
+
+    /** One Songs row for the targeted post-replace push. */
+    fun songRowJson(song: com.musicplayer.android.data.local.SongEntity): JSONObject =
+        fileRowJson(song.file, song.downloadedLink, song.title, song.dateDownload, song.artist)
 
     /** Scoped payload for the automatic per-play history flush. */
     fun historyPayload(rows: List<MusicHistoryEntity>): JSONObject =

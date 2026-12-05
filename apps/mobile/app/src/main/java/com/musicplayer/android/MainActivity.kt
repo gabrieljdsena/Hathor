@@ -68,7 +68,9 @@ import com.musicplayer.android.ui.LyricsScreen
 import com.musicplayer.android.ui.LoginScreen
 import com.musicplayer.android.ui.NowPlayingSheet
 import com.musicplayer.android.ui.PlaylistsScreen
+import com.musicplayer.android.ui.ReplaceSongDialog
 import com.musicplayer.android.ui.SettingsScreen
+import com.musicplayer.android.ui.SongReplaceRequest
 import com.musicplayer.android.ui.StartupSplashScreen
 import com.musicplayer.android.ui.SyncProgress
 import com.musicplayer.android.ui.UpdateDialog
@@ -151,7 +153,7 @@ class MainActivity : ComponentActivity() {
         queueRepo = PlayerApp.instance.queueRepo
         syncRepo = PlayerApp.instance.syncRepo
         updateRepo = PlayerApp.instance.updateRepo
-        metadataRepo = MetadataRepository(this, engine)
+        metadataRepo = PlayerApp.instance.metadataRepo
         playlistRepo = PlaylistRepository(this, metadataRepo)
         historyRepo = HistoryRepository(this, metadataRepo)
         lyricsRepo = LyricsRepository(this)
@@ -325,6 +327,7 @@ class MainActivity : ComponentActivity() {
                     val syncState by syncRepo.state.collectAsState()
                     val updateState by updateRepo.state.collectAsState()
                     val updateDialogVisible by updateRepo.dialogVisible.collectAsState()
+                    val replaceSong by SongReplaceRequest.song.collectAsState()
                     val downloaderStatus by PlayerApp.instance.downloaderStatus.collectAsState()
                     val wallpaper by settingsRepo.background.collectAsState()
                     var syncProgress by remember { mutableStateOf<SyncProgress?>(null) }
@@ -846,6 +849,14 @@ class MainActivity : ComponentActivity() {
                             onUpdate = updateRepo::download,
                             onInstall = updateRepo::install,
                             onRetry = updateRepo::retry,
+                        )
+                    }
+                    replaceSong?.let { song ->
+                        ReplaceSongDialog(
+                            song = song,
+                            repo = PlayerApp.instance.replaceRepo,
+                            metadata = metadataRepo,
+                            onDismiss = { SongReplaceRequest.clear() },
                         )
                     }
                     if (showLoginGate) {

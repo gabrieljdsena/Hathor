@@ -5,6 +5,7 @@ import android.util.Log
 import com.musicplayer.android.data.ArtworkRepository
 import com.musicplayer.android.data.MetadataRepository
 import com.musicplayer.android.data.QueueRepository
+import com.musicplayer.android.data.SongReplaceRepository
 import com.musicplayer.android.data.SyncRepository
 import com.musicplayer.android.data.api.SyncConfig
 import com.musicplayer.android.data.update.UpdateRepository
@@ -62,6 +63,13 @@ class PlayerApp : Application() {
     lateinit var queueRepo: QueueRepository
         private set
     lateinit var syncRepo: SyncRepository
+        private set
+    // Shared metadata cache: the library UI, queue auto-tagger and Replace
+    // all see the same rows after a byte swap.
+    lateinit var metadataRepo: MetadataRepository
+        private set
+    // Replace flow: search/preview/download + metadata-preserving swap.
+    lateinit var replaceRepo: SongReplaceRepository
         private set
     /** App-scoped sideload updater (downloads survive activity recreation). */
     lateinit var updateRepo: UpdateRepository
@@ -141,7 +149,7 @@ class PlayerApp : Application() {
             Log.w(TAG, "Could not force UTF-8 ID3 encoding: ${e.message}")
         }
         // Metadata/artwork repos feed the queue's auto-tagger (built first).
-        val metadataRepo = MetadataRepository(this, downloadEngine)
+        metadataRepo = MetadataRepository(this, downloadEngine)
         val artworkRepo = ArtworkRepository()
         // yt-dlp/FFmpeg init unpacks native binaries and can take seconds.
         // Never do that on the main thread: keep the first UI frame fast and
@@ -186,7 +194,15 @@ class PlayerApp : Application() {
                 }
             }
         )
-        syncRepo = SyncRepository(this, downloadEngine)
+        syncRepo = SyncRepository(this, downloadEngine, metadata = metadataRepo)
+        replaceRepo = SongReplaceRepository(
+            this,
+            downloadEngine,
+            metadataRepo,
+            player,
+            previewPlayer,
+            syncRepo,
+        )
         syncRepo.scheduleHistoryPush()
     }
 

@@ -2,6 +2,9 @@
 
 import android.content.Context
 import android.util.Log
+import com.musicplayer.android.data.MetadataRepository
+import com.musicplayer.android.data.SongFileReplacer
+import com.musicplayer.android.data.SongReplacePending
 import com.musicplayer.android.data.api.RemoteDeletionRow
 import com.musicplayer.android.data.api.SyncApi
 import com.musicplayer.android.data.api.SyncApiException
@@ -27,6 +30,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 import org.json.JSONArray
 
 // Pull merge: server delta -> local Room + missing-file byte downloads
@@ -41,11 +45,18 @@ object RemoteSync {
     private const val TAG = "RemoteSync"
     private const val CURSOR_KEY = "sync_cursor"
 
-    data class PullReport(val addedSongs: Int, val addedPodcasts: Int, val downloadsOk: Int, val downloadsFailed: Int)
+    data class PullReport(
+        val addedSongs: Int,
+        val addedPodcasts: Int,
+        val downloadsOk: Int,
+        val downloadsFailed: Int,
+        val appliedReplacements: Int = 0,
+    )
 
     fun PullReport.summary(): String {
         val total = addedSongs + addedPodcasts
         return "Synced $total new entries from sync server. " +
+            (if (appliedReplacements > 0) "Applied $appliedReplacements replacement(s). " else "") +
             "Downloads OK: $downloadsOk, failed: $downloadsFailed."
     }
 
@@ -53,6 +64,7 @@ object RemoteSync {
         db: AppDatabase,
         engine: DownloadEngine,
         context: Context,
+        metadata: MetadataRepository? = null,
         onProgress: suspend (step: String, done: Int, total: Int) -> Unit = { _, _, _ -> }
     ): PullReport {
         if (!SyncConfig.isConfigured()) {
@@ -74,27 +86,86 @@ object RemoteSync {
         var addedPodcasts = 0
         var downloadsOk = 0
         var downloadsFailed = 0
+        var appliedReplacements = 0
+        val pendingReplacements = SongReplacePending.files(context)
+        val metaRepo = metadata ?: MetadataRepository(context, engine)
+        val replacer = SongFileReplacer(context, engine, metaRepo, db)
         val total = snapshot.songs.size + snapshot.podcasts.size
         var done = 0
 
         for (row in snapshot.songs) {
             val existing = db.songDao().getByFile(row.file)
-            if (existing == null) {
-                db.songDao().insertIgnore(
-                    SongEntity(
-                        file = row.file,
-                        downloadedLink = row.downloadedLink,
-                        title = row.title,
-                        dateDownload = dateText(row.dateDownloadMillis),
-                        artist = row.artist,
-                    ),
-                )
-                addedSongs++
-            }
-            when (downloadMissing(api, engine.outputDir(), "songs", row.file)) {
-                true -> downloadsOk++
-                false -> downloadsFailed++
-                null -> { /* already on disk */ }
+            when (decideRemoteSongAction(
+                localExists = existing != null,
+                localLink = existing?.downloadedLink,
+                remoteLink = row.downloadedLink,
+                pendingLocal = row.file in pendingReplacements,
+            )) {
+                RemoteSongAction.KeepLocalPending -> {
+                    // The local replacement wins until its targeted push lands.
+                }
+
+                RemoteSongAction.Insert -> {
+                    db.songDao().insertIgnore(
+                        SongEntity(
+                            file = row.file,
+                            downloadedLink = row.downloadedLink,
+                            title = row.title,
+                            dateDownload = dateText(row.dateDownloadMillis),
+                            artist = row.artist,
+                        ),
+                    )
+                    addedSongs++
+                    when (downloadMissing(api, engine.outputDir(), "songs", row.file)) {
+                        true -> downloadsOk++
+                        false -> downloadsFailed++
+                        null -> { /* already on disk */ }
+                    }
+                }
+
+                RemoteSongAction.RemoteReplacement -> {
+                    val remoteLink = row.downloadedLink.orEmpty()
+                    val oldFile = engine.outputDir().resolve(row.file)
+                    if (oldFile.exists()) {
+                        val temp = downloadToTemp(api, engine.outputDir(), "songs", row.file)
+                        if (temp == null) {
+                            downloadsFailed++
+                        } else {
+                            val replaced = replacer.replace(
+                                oldFile = oldFile,
+                                newFile = temp,
+                                newLink = remoteLink,
+                                markPendingUpload = false,
+                            )
+                            if (replaced.isSuccess) {
+                                appliedReplacements++
+                                downloadsOk++
+                            } else {
+                                downloadsFailed++
+                                try { temp.delete() } catch (_: Exception) { }
+                            }
+                        }
+                    } else {
+                        // Nothing local to preserve; fetch the server bytes
+                        // and adopt the new link only after success.
+                        when (downloadMissing(api, engine.outputDir(), "songs", row.file)) {
+                            true -> {
+                                db.songDao().updateDownloadedLinkOnly(row.file, remoteLink)
+                                downloadsOk++
+                            }
+                            false -> downloadsFailed++
+                            null -> db.songDao().updateDownloadedLinkOnly(row.file, remoteLink)
+                        }
+                    }
+                }
+
+                RemoteSongAction.DownloadIfMissing -> {
+                    when (downloadMissing(api, engine.outputDir(), "songs", row.file)) {
+                        true -> downloadsOk++
+                        false -> downloadsFailed++
+                        null -> { /* already on disk */ }
+                    }
+                }
             }
             done++
             if (done % 5 == 0 || done == total) {
@@ -249,7 +320,84 @@ object RemoteSync {
             "Pull complete: songs=$addedSongs podcasts=$addedPodcasts " +
                 "downloadsOk=$downloadsOk failed=$downloadsFailed"
         )
-        return PullReport(addedSongs, addedPodcasts, downloadsOk, downloadsFailed)
+        return PullReport(addedSongs, addedPodcasts, downloadsOk, downloadsFailed, appliedReplacements)
+    }
+
+    /**
+     * Pre-push conflict resolution. Remote replacements win unless this
+     * device has an unpushed local replacement for the same file. Called
+     * before a full push so a stale local link cannot overwrite a newer
+     * remote replacement.
+     *
+     * The cursor is intentionally not advanced: the next pull is a no-op for
+     * rows whose links now match, and failed downloads keep the old cursor.
+     */
+    suspend fun resolveRemoteSongReplacements(
+        db: AppDatabase,
+        engine: DownloadEngine,
+        context: Context,
+        api: SyncApi,
+        pendingLocal: Set<String>,
+        metadata: MetadataRepository? = null,
+        onProgress: suspend (step: String, done: Int, total: Int) -> Unit = { _, _, _ -> },
+    ): Int {
+        val prefs = context.getSharedPreferences("hathor", Context.MODE_PRIVATE)
+        val cursor = prefs.getString(CURSOR_KEY, "") ?: ""
+        val delta = try {
+            api.getDelta(cursor)
+        } catch (e: SyncApiException) {
+            throw IllegalStateException(e.message)
+        }
+        val snapshot = SyncApi.parseSnapshot(delta)
+        val conflicts = snapshot.songs.filter { row ->
+            val local = db.songDao().getByFile(row.file)
+            local != null && decideRemoteSongAction(
+                localExists = true,
+                localLink = local.downloadedLink,
+                remoteLink = row.downloadedLink,
+                pendingLocal = row.file in pendingLocal,
+            ) == RemoteSongAction.RemoteReplacement
+        }
+        if (conflicts.isEmpty()) return 0
+
+        val metaRepo = metadata ?: MetadataRepository(context, engine)
+        val replacer = SongFileReplacer(context, engine, metaRepo, db)
+        var applied = 0
+        for ((index, row) in conflicts.withIndex()) {
+            onProgress("Applying remote replacements", index, conflicts.size)
+            val remoteLink = row.downloadedLink.orEmpty()
+            val oldFile = engine.outputDir().resolve(row.file)
+            if (oldFile.exists()) {
+                val temp = downloadToTemp(api, engine.outputDir(), "songs", row.file)
+                    ?: throw IllegalStateException(
+                        "Could not download remote replacement for ${row.file}."
+                    )
+                val replaced = replacer.replace(
+                    oldFile = oldFile,
+                    newFile = temp,
+                    newLink = remoteLink,
+                    markPendingUpload = false,
+                )
+                if (replaced.isFailure) {
+                    try { temp.delete() } catch (_: Exception) { }
+                    throw IllegalStateException(
+                        "Could not apply remote replacement for ${row.file}: " +
+                            (replaced.exceptionOrNull()?.message ?: "unknown error")
+                    )
+                }
+            } else {
+                if (!api.downloadFile(row.file, "songs", oldFile)) {
+                    throw IllegalStateException(
+                        "Could not download remote replacement for ${row.file}."
+                    )
+                }
+                db.songDao().updateDownloadedLinkOnly(row.file, remoteLink)
+            }
+            applied++
+        }
+        onProgress("Applying remote replacements", conflicts.size, conflicts.size)
+        Log.i(TAG, "Resolved $applied remote replacement(s) before push")
+        return applied
     }
 
     /** Force the next pull to replay the full delta (retries missing files). */
@@ -329,6 +477,35 @@ object RemoteSync {
         } catch (e: Exception) {
             Log.w(TAG, "Could not remove deleted file $name", e)
         }
+    }
+
+    /** Download a server file to a unique temp path suitable for an atomic swap. */
+    private suspend fun downloadToTemp(
+        api: SyncApi,
+        outDir: File,
+        library: String,
+        targetFile: String,
+    ): File? {
+        if (targetFile.isBlank() || '/' in targetFile || '\\' in targetFile) return null
+        val tmpDir = File(outDir, SongFileReplacer.TMP_DIR).apply { mkdirs() }
+        val temp = File(tmpDir, "pull-${UUID.randomUUID()}.mp3")
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                if (api.downloadFile(targetFile, library, temp)) return temp
+                lastError = IllegalStateException("download returned false")
+            } catch (e: SyncApiException) {
+                lastError = e
+                val message = e.message.orEmpty()
+                if (message.contains("401") || message.contains("404")) break
+            } catch (e: Exception) {
+                lastError = e
+            }
+            if (attempt < 3) delay(500L * attempt)
+        }
+        Log.w(TAG, "Temp download failed for $targetFile: ${lastError?.message ?: "unknown"}")
+        try { temp.delete() } catch (_: Exception) { }
+        return null
     }
 
     // Byte-identical server download under the exact filename (replaces the

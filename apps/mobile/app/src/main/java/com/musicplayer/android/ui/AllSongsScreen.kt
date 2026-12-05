@@ -407,6 +407,15 @@ fun SongMenuDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Edit info") }
                 }
+                if (!song.isPodcast) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            SongReplaceRequest.open(song)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Replace") }
+                }
                 if (onPlaylists != null) {
                     androidx.compose.material3.OutlinedButton(
                         onClick = { onPlaylists(); onDismiss() },
