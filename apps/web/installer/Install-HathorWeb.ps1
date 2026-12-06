@@ -131,6 +131,11 @@ function Set-RestrictedAcl {
     param([string]$Path, [switch]$AllowNetworkService)
     if (-not (Test-Path -LiteralPath $Path)) { return }
     $sids = @('*S-1-5-32-544', '*S-1-5-18')
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($currentSid) {
+        $currentSid = "*$currentSid"
+        if ($sids -notcontains $currentSid) { $sids += $currentSid }
+    }
     if ($AllowNetworkService) { $sids += '*S-1-5-20' }
     $fileGrants = @($sids | ForEach-Object { "$_`:F" })
     $item = Get-Item -LiteralPath $Path -Force
