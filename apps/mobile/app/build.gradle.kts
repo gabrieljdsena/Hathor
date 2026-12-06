@@ -1,5 +1,5 @@
 import java.util.Properties
-import org.gradle.api.tasks.Copy
+import org.gradle.api.tasks.Sync
 
 plugins {
     id("com.android.application")
@@ -155,27 +155,31 @@ dependencies {
 
 // Robolectric normally downloads its Android runtime jars from Maven Central
 // inside the test JVM, which is flaky on CI. Resolve them through Gradle once,
-// copy them locally, and run Robolectric offline.
+// stage them locally, and run Robolectric offline.
 //
-// 14-... is the @Config(sdk = [34]) test runtime. 15-... is also requested
-// while Robolectric loads the app package with its latest supported SDK.
-// Keep these in sync with the Robolectric version in libs.versions.toml.
-val robolectricAndroidAllVersions = listOf(
-    "14-robolectric-10818077-i7",
-    "15-robolectric-12650502-i7",
-)
-val robolectricAndroidAll by configurations.creating
-dependencies {
-    robolectricAndroidAllVersions.forEach { version ->
-        robolectricAndroidAll("org.robolectric:android-all-instrumented:$version")
-    }
+// The two jars MUST live in separate configurations: they are versions of the
+// same Maven module, so a single configuration would conflict-resolve to only
+// the newer 15-... jar and the @Config(sdk = [34]) tests would fail on a
+// clean runner. Use Sync (not Copy) so stale jars never linger in the stage.
+// Keep these versions in sync with the Robolectric version in
+// libs.versions.toml.
+val robolectricSdk34 by configurations.creating {
+    isTransitive = false
 }
-val copyRobolectricAndroidAll = tasks.register<Copy>("copyRobolectricAndroidAll") {
-    from(robolectricAndroidAll)
+val robolectricSdk35 by configurations.creating {
+    isTransitive = false
+}
+dependencies {
+    robolectricSdk34("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    robolectricSdk35("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+}
+val syncRobolectricAndroidAll = tasks.register<Sync>("syncRobolectricAndroidAll") {
+    from(robolectricSdk34)
+    from(robolectricSdk35)
     into(layout.buildDirectory.dir("robolectric-android-all"))
 }
 tasks.withType<Test>().configureEach {
-    dependsOn(copyRobolectricAndroidAll)
+    dependsOn(syncRobolectricAndroidAll)
     systemProperty("robolectric.offline", "true")
     systemProperty(
         "robolectric.dependency.dir",
