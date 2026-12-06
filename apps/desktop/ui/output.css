@@ -458,6 +458,9 @@
   .z-\[-1\] {
     z-index: -1;
   }
+  .z-\[70\] {
+    z-index: 70;
+  }
   .z-\[80\] {
     z-index: 80;
   }
@@ -736,6 +739,12 @@
   }
   .max-h-72 {
     max-height: calc(var(--spacing) * 72);
+  }
+  .max-h-\[92vh\] {
+    max-height: 92vh;
+  }
+  .max-h-\[calc\(92vh-8rem\)\] {
+    max-height: calc(92vh - 8rem);
   }
   .min-h-\[28px\] {
     min-height: 28px;
@@ -1287,6 +1296,12 @@
       border-color: color-mix(in oklab, var(--color-orange-500) 40%, transparent);
     }
   }
+  .border-orange-500\/70 {
+    border-color: color-mix(in srgb, oklch(70.5% 0.213 47.604) 70%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-orange-500) 70%, transparent);
+    }
+  }
   .border-red-400\/20 {
     border-color: color-mix(in srgb, oklch(70.4% 0.191 22.216) 20%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -1396,6 +1411,12 @@
     background-color: color-mix(in srgb, #000 40%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-black) 40%, transparent);
+    }
+  }
+  .bg-black\/55 {
+    background-color: color-mix(in srgb, #000 55%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-black) 55%, transparent);
     }
   }
   .bg-black\/60 {
@@ -1578,6 +1599,12 @@
       background-color: color-mix(in oklab, var(--color-white) 2%, transparent);
     }
   }
+  .bg-white\/\[0\.03\] {
+    background-color: color-mix(in srgb, #fff 3%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-white) 3%, transparent);
+    }
+  }
   .bg-white\/\[0\.04\] {
     background-color: color-mix(in srgb, #fff 4%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -1594,6 +1621,12 @@
     background-color: color-mix(in srgb, #fff 6%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-white) 6%, transparent);
+    }
+  }
+  .bg-white\/\[0\.08\] {
+    background-color: color-mix(in srgb, #fff 8%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-white) 8%, transparent);
     }
   }
   .bg-zinc-600 {
@@ -1926,6 +1959,9 @@
   }
   .py-4 {
     padding-block: calc(var(--spacing) * 4);
+  }
+  .py-6 {
+    padding-block: calc(var(--spacing) * 6);
   }
   .py-8 {
     padding-block: calc(var(--spacing) * 8);
@@ -2484,6 +2520,12 @@
     --tw-shadow-color: color-mix(in srgb, #000 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-shadow-color: color-mix(in oklab, color-mix(in oklab, var(--color-black) 60%, transparent) var(--tw-shadow-alpha), transparent);
+    }
+  }
+  .shadow-black\/70 {
+    --tw-shadow-color: color-mix(in srgb, #000 70%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      --tw-shadow-color: color-mix(in oklab, color-mix(in oklab, var(--color-black) 70%, transparent) var(--tw-shadow-alpha), transparent);
     }
   }
   .shadow-orange-500\/20 {
@@ -3148,6 +3190,14 @@
         background-color: color-mix(in oklab, var(--color-white) 4%, transparent);
       }
     }
+    .hover\:bg-white\/\[0\.06\]:hover {
+      background-color: color-mix(in srgb, #fff 6%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:bg-white\/\[0\.06\]:hover {
+        background-color: color-mix(in oklab, var(--color-white) 6%, transparent);
+      }
+    }
     .hover\:bg-white\/\[0\.08\]:hover {
       background-color: color-mix(in srgb, #fff 8%, transparent);
     }
@@ -3170,6 +3220,14 @@
     @supports (color: color-mix(in lab, red, red)) {
       .hover\:bg-white\/\[0\.12\]:hover {
         background-color: color-mix(in oklab, var(--color-white) 12%, transparent);
+      }
+    }
+    .hover\:bg-white\/\[0\.14\]:hover {
+      background-color: color-mix(in srgb, #fff 14.000000000000002%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:bg-white\/\[0\.14\]:hover {
+        background-color: color-mix(in oklab, var(--color-white) 14.000000000000002%, transparent);
       }
     }
     .hover\:bg-zinc-700\/50:hover {

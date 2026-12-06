@@ -33,6 +33,7 @@ from services.images import normalize_image_data_uri
 from services.telemetry import PlaybackTelemetry
 from services.history_sync import HistorySync
 from services.player_hub import PlayerHub
+from services.song_replace import SongReplaceService
 
 def _file_dialog_type(open_dialog=True):
     """Return the current pywebview dialog enum, falling back for old versions."""
@@ -82,6 +83,7 @@ class Api:
         self.telemetry = PlaybackTelemetry(self)
         self.history_sync = HistorySync(self.db_path)
         self.player_hub = PlayerHub(self)
+        self.song_replace = SongReplaceService(self)
         self.app_update = AppUpdateService(self.db_path)
         try:
             self.app_update.cleanup()
@@ -132,6 +134,12 @@ class Api:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS History_Sync_Queue (
                         history_id INTEGER PRIMARY KEY
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS Song_Replace_Pending (
+                        file varchar(255) PRIMARY KEY,
+                        created_at datetime default CURRENT_TIMESTAMP
                     )
                 """)
                 conn.execute("""
@@ -895,7 +903,7 @@ class Api:
             return f"Error: {NOT_CONFIGURED}"
         log.info("pull(%s) requested from Settings", library)
         try:
-            result = ApiSyncClient(self.db_path).pull_once(
+            result = ApiSyncClient(self.db_path, api=self).pull_once(
                 library, progress=progress)
         except Exception as e:
             log.exception("pull(%s) crashed", library)
@@ -923,7 +931,7 @@ class Api:
             if library in ("all", "podcasts"):
                 log.info("push(%s) podcast scan: %s", library,
                          self.db.sync_local_podcasts_to_db())
-            result = ApiSyncClient(self.db_path).push_once(library)
+            result = ApiSyncClient(self.db_path, api=self).push_once(library)
         except Exception as e:
             log.exception("push(%s) crashed", library)
             return f"Error: {e}"
@@ -1095,6 +1103,18 @@ class Api:
 
     def search_yt(self, query):
         return self.downloader.search_yt(query)
+
+    # ==========================
+    # Replace song source
+    # ==========================
+    def replace_search(self, query):
+        return self.song_replace.search(query)
+
+    def replace_preview(self, video_id, url=""):
+        return self.song_replace.preview(video_id, url)
+
+    def replace_song(self, song_data, candidate):
+        return self.song_replace.replace(song_data, candidate)
 
     # ==========================
     # Startup Maintenance

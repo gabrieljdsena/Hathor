@@ -34,10 +34,13 @@ public sealed class DownloadQueueService(
     private int MaxConcurrency => Math.Clamp(config.GetValue("Downloads:MaxConcurrency", 3), 1, 20);
 
     public async Task<string> SubmitAsync(Guid userId, string url, string title,
-        string? artist, bool isPodcast, CancellationToken ct = default, string? targetFile = null)
+        string? artist, bool isPodcast, CancellationToken ct = default, string? targetFile = null,
+        string mode = "download")
     {
         using var scope = scopes.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<IDownloadJobRepository>();
+        var replace = string.Equals(mode, "replace", StringComparison.OrdinalIgnoreCase);
+        var normalizedMode = replace ? "replace" : "download";
 
         // Heal jobs stuck 'downloading' by a killed process (Android resetStuck).
         if (await jobs.ResetStuckAsync(userId, ct) > 0)
@@ -64,9 +67,26 @@ public sealed class DownloadQueueService(
                 artist ??= hit.Uploader;
             }
 
-            // Dedupe in-flight URLs; completed jobs do NOT block re-downloads.
-            var existing = await jobs.ActiveByUrlAsync(userId, target, ct);
-            if (existing is not null) return existing.Qid;
+            var targetName = string.IsNullOrWhiteSpace(targetFile)
+                ? null
+                : Path.GetFileName(targetFile.Trim());
+            if (replace)
+            {
+                if (targetName is null)
+                    throw new InvalidOperationException("A target song is required for replacement.");
+                // One replacement per file at a time: two swaps racing on the
+                // same filename would race the backup/swap/DB update.
+                var activeForFile = await jobs.ActiveByTargetFileAsync(userId, targetName, ct);
+                if (activeForFile is not null)
+                    throw new InvalidOperationException(
+                        "A replacement for this song is already queued or running.");
+            }
+            else
+            {
+                // Dedupe in-flight URLs; completed jobs do NOT block re-downloads.
+                var existing = await jobs.ActiveByUrlAsync(userId, target, ct);
+                if (existing is not null) return existing.Qid;
+            }
 
             var job = new Domain.Entities.DownloadJob
             {
@@ -77,9 +97,8 @@ public sealed class DownloadQueueService(
                 Artist = artist,
                 Status = "queued",
                 IsPodcast = isPodcast,
-                TargetFile = string.IsNullOrWhiteSpace(targetFile)
-                    ? null
-                    : Path.GetFileName(targetFile.Trim()),
+                TargetFile = targetName,
+                Mode = normalizedMode,
                 CreatedAtUtc = DateTime.UtcNow,
                 UpdatedAtUtc = DateTime.UtcNow,
             };
@@ -186,11 +205,13 @@ public sealed class DownloadQueueService(
         var metaReader = scope.ServiceProvider.GetRequiredService<Library.SongMetadataReader>();
         var itunes = scope.ServiceProvider.GetRequiredService<IITunesClient>();
         var loudness = scope.ServiceProvider.GetRequiredService<ILoudnessAnalyzer>();
+        var replacer = scope.ServiceProvider.GetRequiredService<ISongSourceReplacer>();
         var hub = scope.ServiceProvider.GetRequiredService<IPlaybackHub>();
 
         var job = await jobs.GetByQidAsync(qid);
         if (job is null || job.Status == "cancelled") return;
         var userId = job.UserId;
+        var replace = string.Equals(job.Mode, "replace", StringComparison.OrdinalIgnoreCase);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
         _running[qid] = (userId, cts);
@@ -244,6 +265,11 @@ public sealed class DownloadQueueService(
             await jobs.SaveChangesAsync();
             await hub.BroadcastDownloadAsync(userId, DownloadJobMaps.ToDto(job));
 
+            if (replace && (string.IsNullOrWhiteSpace(job.TargetFile)
+                || !storage.SongExists(userId, job.TargetFile)))
+                throw new InvalidOperationException(
+                    "The song to replace no longer exists in the library.");
+
             var target = (job.Url ?? "").Trim();
             var info = await engine.GetInfoAsync(target, cts.Token);
             var title = !string.IsNullOrWhiteSpace(job.Title) && job.Title != job.Url
@@ -288,7 +314,7 @@ public sealed class DownloadQueueService(
             string finalTitle = title, finalArtist = artist ?? "Unknown";
             string? finalAlbum = null, finalYear = null, finalGenre = null;
             string? coverDataUrl = null;
-            if (!job.IsPodcast)
+            if (!job.IsPodcast && !replace)
             {
                 var hit = await itunes.SearchSingleAsync(title, artist, cts.Token);
                 if (hit is not null)
@@ -314,47 +340,61 @@ public sealed class DownloadQueueService(
             await jobs.SaveChangesAsync();
             Touch(0.95);
 
-            var baseName = FileNamingService.SafeMp3FileName(finalTitle);
             string name;
             string finalPath;
-            if (job.IsPodcast)
+            if (replace)
             {
-                var existing = storage.ListPodcastFiles(userId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                name = FileNamingService.ResolveFinalName(job.TargetFile, baseName, existing.Contains);
-                finalPath = storage.PodcastPath(userId, name);
-                lock (sync) lastPhase = "move";
-                await MoveWithRetryAsync(tmpMp3, finalPath, cts.Token,
-                    overwrite: job.TargetFile is not null && File.Exists(finalPath));
-                await podcasts.EnsureAsync(userId, name, title, artist, info.PageUrl);
-                await podcasts.SaveChangesAsync();
+                // Same filename, old full tag/cover, only the source link and
+                // duration change. The replacer owns backup/rollback so a
+                // failure leaves the old bytes and catalog row untouched.
+                name = job.TargetFile!;
+                finalPath = storage.SongPath(userId, name);
+                lock (sync) lastPhase = "replace";
+                await replacer.ReplaceAsync(userId, name, tmpMp3, info.PageUrl, cts.Token);
+                job.Progress = 0.99;
             }
             else
             {
-                var existing = storage.ListSongFiles(userId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                name = FileNamingService.ResolveFinalName(job.TargetFile, baseName, existing.Contains);
-                finalPath = storage.SongPath(userId, name);
-                lock (sync) lastPhase = "move";
-                await MoveWithRetryAsync(tmpMp3, finalPath, cts.Token,
-                    overwrite: job.TargetFile is not null && File.Exists(finalPath));
-                // Materialize the finished file's tags so lists/search never
-                // open it (single read, then DB only).
-                lock (sync) lastPhase = "index";
-                var finished = await ReadMetadataWithRetryAsync(
-                    metaReader, userId, name, finalTitle, finalArtist, finalAlbum,
-                    finalYear, finalGenre, cts.Token);
-                await records.UpsertDownloadedAsync(userId, name, info.PageUrl,
-                    finished.Title, finished.Artist, finished.Album,
-                    finished.Year, finished.Genre, finished.Duration);
-                // Measure loudness for per-track normalization (best effort:
-                // analysis must never fail a completed download).
-                try
+                var baseName = FileNamingService.SafeMp3FileName(finalTitle);
+                if (job.IsPodcast)
                 {
-                    var lufs = await loudness.AnalyzeAsync(finalPath, cts.Token);
-                    if (lufs is not null)
-                        await records.SetLoudnessAsync(userId, name, lufs.Value, cts.Token);
+                    var existing = storage.ListPodcastFiles(userId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    name = FileNamingService.ResolveFinalName(job.TargetFile, baseName, existing.Contains);
+                    finalPath = storage.PodcastPath(userId, name);
+                    lock (sync) lastPhase = "move";
+                    await MoveWithRetryAsync(tmpMp3, finalPath, cts.Token,
+                        overwrite: job.TargetFile is not null && File.Exists(finalPath));
+                    await podcasts.EnsureAsync(userId, name, title, artist, info.PageUrl);
+                    await podcasts.SaveChangesAsync();
                 }
-                catch { }
-                await records.SaveChangesAsync();
+                else
+                {
+                    var existing = storage.ListSongFiles(userId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    name = FileNamingService.ResolveFinalName(job.TargetFile, baseName, existing.Contains);
+                    finalPath = storage.SongPath(userId, name);
+                    lock (sync) lastPhase = "move";
+                    await MoveWithRetryAsync(tmpMp3, finalPath, cts.Token,
+                        overwrite: job.TargetFile is not null && File.Exists(finalPath));
+                    // Materialize the finished file's tags so lists/search never
+                    // open it (single read, then DB only).
+                    lock (sync) lastPhase = "index";
+                    var finished = await ReadMetadataWithRetryAsync(
+                        metaReader, userId, name, finalTitle, finalArtist, finalAlbum,
+                        finalYear, finalGenre, cts.Token);
+                    await records.UpsertDownloadedAsync(userId, name, info.PageUrl,
+                        finished.Title, finished.Artist, finished.Album,
+                        finished.Year, finished.Genre, finished.Duration);
+                    // Measure loudness for per-track normalization (best effort:
+                    // analysis must never fail a completed download).
+                    try
+                    {
+                        var lufs = await loudness.AnalyzeAsync(finalPath, cts.Token);
+                        if (lufs is not null)
+                            await records.SetLoudnessAsync(userId, name, lufs.Value, cts.Token);
+                    }
+                    catch { }
+                    await records.SaveChangesAsync();
+                }
             }
 
             job.Status = "done";
@@ -388,7 +428,8 @@ public sealed class DownloadQueueService(
             string phase;
             lock (sync) phase = lastPhase;
             job.Status = "failed";
-            job.Error = $"Download failed: {ex.Message} (phase: {phase})";
+            job.Error = (replace ? "Replace failed: " : "Download failed: ")
+                + $"{ex.Message} (phase: {phase})";
             job.UpdatedAtUtc = DateTime.UtcNow;
             await jobs.SaveChangesAsync();
             await hub.BroadcastDownloadAsync(userId, DownloadJobMaps.ToDto(job));

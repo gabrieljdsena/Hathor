@@ -23,7 +23,7 @@ import org.robolectric.annotation.Config
  * app starts yt-dlp, queue workers and its own database.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class)
+@Config(application = Application::class, sdk = [34])
 class SongDaoTest {
 
     private lateinit var db: AppDatabase

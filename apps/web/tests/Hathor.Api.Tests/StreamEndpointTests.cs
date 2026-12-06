@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using FluentAssertions;
+using Hathor.Api;
 
 namespace Hathor.Api.Tests;
 
@@ -96,6 +97,38 @@ public sealed class StreamEndpointTests : IAsyncLifetime
         using var request = StreamRequest("missing.mp3", token);
         using var response = await Client.SendAsync(request);
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // Regression: a browser/phone can still be streaming the file when the
+    // Replace job swaps it. The stream must be opened with FILE_SHARE_DELETE
+    // or Windows fails File.Replace with "being used by another process".
+    [Fact]
+    public void AudioStream_OpenWithDeleteShare_AllowsReplaceWhileStreaming()
+    {
+        var dir = Path.Combine(
+            Path.GetTempPath(), "hathor-share-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "song.mp3");
+        var replacement = Path.Combine(dir, "replacement.mp3");
+        var backup = Path.Combine(dir, "song.bak");
+        try
+        {
+            File.WriteAllBytes(file, [1, 2, 3]);
+            File.WriteAllBytes(replacement, [4, 5, 6]);
+
+            using var stream = AudioStreams.Open(file).FileStream;
+            File.Replace(replacement, file, backup);
+
+            File.ReadAllBytes(file).Should().Equal([4, 5, 6]);
+            stream.Length.Should().Be(3);
+            using var copy = new MemoryStream();
+            stream.CopyTo(copy);
+            copy.ToArray().Should().Equal([1, 2, 3]);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     [Fact]

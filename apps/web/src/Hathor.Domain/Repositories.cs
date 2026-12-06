@@ -140,6 +140,8 @@ public interface IPlaybackEventRepository
 public interface IAiDjRepository
 {
     Task<AiDjSessionRecord?> GetSessionAsync(Guid userId, CancellationToken ct = default);
+    // Server-to-server search tool: resolve the session owner by its opaque id.
+    Task<AiDjSessionRecord?> GetBySessionIdAsync(Guid sessionId, CancellationToken ct = default);
     Task SaveSessionAsync(AiDjSessionRecord session, CancellationToken ct = default);
     Task StopSessionAsync(Guid userId, DateTime endedAtUtc, CancellationToken ct = default);
     Task AddClipAsync(AiDjClipRecord clip, CancellationToken ct = default);
@@ -239,6 +241,12 @@ public interface ISongRecordRepository
     // Loudness backfill (ffmpeg loudnorm): null until analyzed.
     Task SetLoudnessAsync(Guid userId, string file, double loudnessDb,
         CancellationToken ct = default);
+    // Identity-preserving source replacement: only the YouTube link, the
+    // measured duration and loudness change. Title/artist/album/year/genre
+    // and DateDownloadUtc stay untouched (playlists/lyrics/history keyed by
+    // File remain valid). EF stamps UpdatedAtUtc so delta sync sees it.
+    Task ReplaceSourceAsync(Guid userId, string file, string? link, double durationSecs,
+        CancellationToken ct = default);
     // Deletes links + lyrics + history + song row. Returns false when no row existed.
     Task<bool> DeleteCascadeAsync(Guid userId, string file, CancellationToken ct = default);
     Task SaveChangesAsync(CancellationToken ct = default);
@@ -260,6 +268,7 @@ public interface IDownloadJobRepository
     Task AddAsync(DownloadJob job, CancellationToken ct = default);
     Task<DownloadJob?> GetByQidAsync(string qid, CancellationToken ct = default);
     Task<DownloadJob?> ActiveByUrlAsync(Guid userId, string url, CancellationToken ct = default);
+    Task<DownloadJob?> ActiveByTargetFileAsync(Guid userId, string file, CancellationToken ct = default);
     Task<DownloadJob?> LatestByUrlAsync(Guid userId, string url, CancellationToken ct = default);
     Task<IReadOnlyList<DownloadJob>> RecentAsync(Guid userId, int limit, CancellationToken ct = default);
     Task<int> CountActiveAsync(Guid userId, CancellationToken ct = default);

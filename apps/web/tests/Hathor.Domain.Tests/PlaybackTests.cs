@@ -12,7 +12,10 @@ public sealed class PlaybackStateQueueTests
     {
         var s = New();
         s.NextFiles = ["a", "b", "c", "d"];
-        s.JumpToIndex(1);
+        var jumped = s.JumpToIndex(1, false, DateTime.UtcNow);
+        jumped.Should().Be("b");
+        s.CurrentFile.Should().Be("b");
+        s.IsPlaying.Should().BeTrue();
         s.NextFiles.Should().Equal("c", "d");
     }
 
@@ -21,7 +24,7 @@ public sealed class PlaybackStateQueueTests
     {
         var s = New();
         s.NextFiles = ["a"];
-        s.JumpToIndex(5);
+        s.JumpToIndex(5, false, DateTime.UtcNow).Should().BeNull();
         s.NextFiles.Should().Equal("a");
     }
 

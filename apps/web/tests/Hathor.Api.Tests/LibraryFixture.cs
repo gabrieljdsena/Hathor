@@ -1,5 +1,7 @@
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Hathor.Api.Tests;
 
@@ -18,12 +20,16 @@ public sealed class TempLibraryFixture : IAsyncLifetime
     private string _libDir = "";
     private string _database = "";
     private readonly IReadOnlyDictionary<string, string?> _overrides;
+    private readonly Action<IServiceCollection>? _configureServices;
 
     // Tests that exercise the replay grace opt in explicitly; the default 0
     // keeps rotation strict so a replayed token burns the session family.
-    public TempLibraryFixture(IReadOnlyDictionary<string, string?>? overrides = null)
+    public TempLibraryFixture(
+        IReadOnlyDictionary<string, string?>? overrides = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         _overrides = overrides ?? new Dictionary<string, string?>();
+        _configureServices = configureServices;
     }
 
     public async Task InitializeAsync()
@@ -53,7 +59,16 @@ public sealed class TempLibraryFixture : IAsyncLifetime
             ["Database:ConnectionString"] = connectionString,
             ["Database:Host"] = "",
             ["Database:Password"] = testPassword,
+            // Blank every Logging part, not just the connection string:
+            // LogsDbConnection falls back to the parts when the string is
+            // empty, and the dev secrets file would otherwise route test
+            // hosts into the real lab logs table.
             ["Logging:ConnectionString"] = "",
+            ["Logging:Host"] = "",
+            ["Logging:Port"] = "",
+            ["Logging:Database"] = "",
+            ["Logging:Username"] = "",
+            ["Logging:Password"] = "",
             ["Auth:RefreshReuseGraceSeconds"] = "0",
         };
         foreach (var (key, value) in _overrides) settings[key] = value;
@@ -72,6 +87,8 @@ public sealed class TempLibraryFixture : IAsyncLifetime
             foreach (var (key, value) in settings)
                 b.UseSetting(key, value);
             b.ConfigureAppConfiguration((_, cfg) => cfg.Add(new DictSource(settings)));
+            if (_configureServices is not null)
+                b.ConfigureTestServices(_configureServices);
         });
         Client = Factory.CreateClient();
     }

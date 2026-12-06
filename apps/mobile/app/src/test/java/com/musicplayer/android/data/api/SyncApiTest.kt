@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
  * used because org.json is an Android framework class.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = android.app.Application::class)
+@Config(application = android.app.Application::class, sdk = [34])
 class SyncApiTest {
 
     @Test

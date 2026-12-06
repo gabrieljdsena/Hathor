@@ -131,11 +131,17 @@ public class PlaybackState
         IsCustomQueue = true;
     }
 
-    // Desktop jump_to_queue_index: next = next[index+1:].
-    public void JumpToIndex(int index)
+    // Queue-row click: the selected file becomes current and plays, the old
+    // current moves to history, and the clicked file plus everything before
+    // it leaves Up Next (desktop jump_to_queue_index + play_button).
+    public string? JumpToIndex(int index, bool isPodcast, DateTime utcNow)
     {
-        if (index < 0 || index >= NextFiles.Count) return;
+        if (index < 0 || index >= NextFiles.Count) return null;
+        var file = NextFiles[index];
+        if (!string.IsNullOrEmpty(CurrentFile)) PrevFiles.Add(CurrentFile);
         NextFiles = NextFiles.Skip(index + 1).ToList();
+        StartPlaying(file, isPodcast, utcNow);
+        return file;
     }
 
     public void RemoveAt(int index)

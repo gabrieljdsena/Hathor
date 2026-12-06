@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class)
+@Config(application = Application::class, sdk = [34])
 class PlaylistCoverTest {
 
     private fun sourcePng(width: Int, height: Int): ByteArray {

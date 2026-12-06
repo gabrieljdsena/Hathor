@@ -20,6 +20,11 @@ public sealed class EfDownloadJobRepository(HathorDbContext db) : IDownloadJobRe
         db.DownloadJobs.FirstOrDefaultAsync(j =>
             j.UserId == userId && j.Url == url && Active.Contains(j.Status), ct);
 
+    public Task<DownloadJob?> ActiveByTargetFileAsync(Guid userId, string file,
+        CancellationToken ct = default) =>
+        db.DownloadJobs.FirstOrDefaultAsync(j =>
+            j.UserId == userId && j.TargetFile == file && Active.Contains(j.Status), ct);
+
     public Task<DownloadJob?> LatestByUrlAsync(Guid userId, string url, CancellationToken ct = default) =>
         db.DownloadJobs.Where(j => j.UserId == userId && j.Url == url)
             .OrderByDescending(j => j.Id).FirstOrDefaultAsync(ct);

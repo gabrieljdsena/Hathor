@@ -53,6 +53,17 @@ export default function QueueSheet({ open, onClose }: { open: boolean; onClose: 
   const mutate = (p: Promise<PlayerState>) =>
     void p.then((s) => usePlayer.setState(s)).catch(() => {})
 
+  // A queue-row click starts that track, so the audio engine must follow the
+  // server state. Reorder/remove keep the current file and need no reload.
+  const jump = (index: number) =>
+    void api
+      .queueJump(index)
+      .then((s) => {
+        usePlayer.setState(s)
+        usePlayer.getState().syncAudio()
+      })
+      .catch(() => {})
+
   if (djActive) return null
   if (!open) return null
   return (
@@ -144,7 +155,7 @@ export default function QueueSheet({ open, onClose }: { open: boolean; onClose: 
                   return
                 }
                 if (e.detail > 1) return
-                mutate(api.queueJump(i))
+                jump(i)
               }}
               onContextMenu={(e) => {
                 e.preventDefault()

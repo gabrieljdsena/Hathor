@@ -123,7 +123,7 @@ describe('Download search', () => {
     ).toHaveLength(1)
   })
 
-  it('re-downloads an owned song onto the existing file', async () => {
+  it('routes an owned song through the identity-preserving Replace path', async () => {
     const calls = stubFetch((input) => {
       const url = String(input)
       if (url.includes('/youtube/search')) {
@@ -140,7 +140,22 @@ describe('Download search', () => {
       if (url.includes('/downloads/check')) {
         return { owned: true, file: 'Midnight City.mp3' }
       }
-      if (url.endsWith('/downloads')) return { qid: 'q1' }
+      if (url.includes('/songs/Midnight%20City.mp3/replace')) return { qid: 'q1' }
+      if (url.endsWith('/downloads/q1')) {
+        return {
+          qid: 'q1',
+          url: 'https://www.youtube.com/watch?v=vid123',
+          title: 'Midnight City',
+          artist: 'M83',
+          status: 'done',
+          progress: 1,
+          error: null,
+          filename: 'Midnight City.mp3',
+          isPodcast: false,
+          mode: 'replace',
+        }
+      }
+      if (url.endsWith('/downloads')) return []
       return []
     })
     renderDownload()
@@ -157,15 +172,22 @@ describe('Download search', () => {
     expect(await screen.findByText('Already in your library')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Replace file'))
 
-    await screen.findByText('Download queued: Midnight City')
+    await screen.findByText('Replacing source: Midnight City')
     const post = calls.find(
       (call) =>
-        String(call.input).endsWith('/downloads') &&
+        String(call.input).includes('/songs/Midnight%20City.mp3/replace') &&
         call.init?.method === 'POST',
     )
     expect(String(post?.init?.body)).toContain(
-      '"TargetFile":"Midnight City.mp3"',
+      '"Url":"https://www.youtube.com/watch?v=vid123"',
     )
+    expect(
+      calls.some(
+        (call) =>
+          String(call.input).endsWith('/downloads') &&
+          call.init?.method === 'POST',
+      ),
+    ).toBe(false)
   })
 
   it('keeps the latest search when an older request resolves later', async () => {

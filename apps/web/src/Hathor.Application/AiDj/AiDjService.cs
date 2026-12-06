@@ -5,6 +5,7 @@ using Hathor.Application.Ports;
 using Hathor.Domain.Entities;
 using Hathor.Domain.Playback;
 using Hathor.Domain.Repositories;
+using Microsoft.Extensions.Logging;
 
 namespace Hathor.Application.AiDj;
 
@@ -17,7 +18,8 @@ public sealed class AiDjService(
     IPlaybackStateRepository playback,
     IPlaybackHub hub,
     IAiDjPlanner planner,
-    AiDjOptions options)
+    AiDjOptions options,
+    ILogger<AiDjService> log)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -69,6 +71,24 @@ public sealed class AiDjService(
             await hub.BroadcastAiDjStateAsync(userId, await ToDtoAsync(userId, state, settings, ct), ct);
         }
         return await ToDtoAsync(userId, state, settings, ct);
+    }
+
+    // Server-to-server tool used by the assistant's search_library function.
+    // Searches the full library (fuzzy title/artist/album/file), bypassing the
+    // DJ candidate caps and recent-play exclusion.
+    public async Task<IReadOnlyList<AiDjLibrarySearchTrackDto>> SearchLibraryAsync(
+        Guid sessionId, string query, int limit, CancellationToken ct)
+    {
+        var row = await repo.GetBySessionIdAsync(sessionId, ct);
+        if (row is null ||
+            !string.Equals(row.Status, "active", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("AI DJ session is not active.");
+
+        var tracks = await songs.ListAsync(
+            row.UserId, query, sort: null, dir: null, page: 1,
+            pageSize: Math.Clamp(limit, 1, 10), ct);
+        return tracks.Select(s => new AiDjLibrarySearchTrackDto(
+            s.File, s.Title, s.Artist, s.Album, s.Genre, s.Year, s.Duration)).ToList();
     }
 
     public async Task<AiDjStateDto> StartAsync(
@@ -383,15 +403,53 @@ public sealed class AiDjService(
                 state.Settings.Language = NormalizeLanguage(plan.Language);
         }
         var allowed = new HashSet<string>(candidateSet.Candidates.Select(c => c.File), StringComparer.OrdinalIgnoreCase);
+
+        // Explicit request guarantee: the assistant (or its preflight) returns
+        // the exact searched file. Validate it against the live library, not
+        // the precomputed candidate pool, and force it to the front.
+        var mustPlay = new List<string>();
+        // Explicit requests belong to the first set only; the brief persists
+        // across batches and must not replay the same file every time.
+        var requestedFiles = number == 1 ? plan?.MustPlayFiles ?? [] : [];
+        foreach (var file in requestedFiles)
+        {
+            if (string.IsNullOrWhiteSpace(file) ||
+                mustPlay.Contains(file, StringComparer.OrdinalIgnoreCase)) continue;
+            var resolved = await songs.GetByFileAsync(userId, file, includeCover: false, ct);
+            if (resolved is null)
+            {
+                log.LogWarning("AI DJ requested file is not in the library: {File}", file);
+                continue;
+            }
+            mustPlay.Add(file);
+        }
+
         var picks = new List<string>();
+        foreach (var file in mustPlay)
+        {
+            if (picks.Count >= wanted) break;
+            picks.Add(file);
+        }
+        if (picks.Count > 0)
+            log.LogInformation("AI DJ forcing requested track(s): {Files}", string.Join(", ", picks));
+
         if (plan is not null)
         {
             foreach (var file in plan.TrackFiles ?? [])
             {
                 if (picks.Count >= wanted) break;
-                if (string.IsNullOrWhiteSpace(file) || !allowed.Contains(file)) continue;
-                if (exclude.Contains(file, StringComparer.OrdinalIgnoreCase)) continue;
-                if (picks.Contains(file, StringComparer.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrWhiteSpace(file) ||
+                    picks.Contains(file, StringComparer.OrdinalIgnoreCase)) continue;
+                var isMust = mustPlay.Contains(file, StringComparer.OrdinalIgnoreCase);
+                var isCandidate = allowed.Contains(file);
+                if (!isMust && !isCandidate)
+                {
+                    // Search-tool file outside the precomputed pool: validate
+                    // against the live library instead of silently dropping it.
+                    var resolved = await songs.GetByFileAsync(userId, file, includeCover: false, ct);
+                    if (resolved is null) continue;
+                }
+                if (!isMust && exclude.Contains(file, StringComparer.OrdinalIgnoreCase)) continue;
                 picks.Add(file);
             }
         }

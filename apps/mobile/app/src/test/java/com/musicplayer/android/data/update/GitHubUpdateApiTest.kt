@@ -18,7 +18,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = android.app.Application::class)
+@Config(application = android.app.Application::class, sdk = [34])
 class GitHubUpdateApiTest {
 
     private var server: LocalServer? = null

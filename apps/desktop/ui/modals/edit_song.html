@@ -77,6 +77,9 @@
             </div>
 
             <div class="flex justify-end space-x-3 pt-4 border-t border-white/10 mt-5">
+                <button type="button" id="edit-replace-btn" onclick="openReplaceFromEdit()"
+                    class="hidden px-4 py-2 hover:cursor-pointer bg-white/[0.06] text-orange-300 font-medium rounded-lg border border-orange-500/30 hover:bg-orange-500/10 hover:text-orange-200 focus:outline-none transition-all duration-300">
+                    Replace audio</button>
                 <button type="button" onclick="closeEditModal()"
                     class="px-4 py-2 hover:cursor-pointer bg-white/[0.06] text-zinc-300 font-medium rounded-lg border border-white/10 hover:bg-white/[0.12] hover:text-white focus:outline-none transition-all duration-300 hover:scale-105 active:scale-95">Cancel</button>
                 <button type="submit"
@@ -98,6 +101,8 @@
         document.getElementById('edit-year').value = song.Year !== 'Unknown' ? song.Year : '';
         document.getElementById('edit-cover-art-data').value = song.CoverArt || '';
         document.getElementById('edit-is-podcast').value = song.IsPodcast ? '1' : '';
+        const replaceBtn = document.getElementById('edit-replace-btn');
+        if (replaceBtn) replaceBtn.classList.toggle('hidden', !!song.IsPodcast);
         document.getElementById('edit-cover').value = '';
 
         const previewImg = document.getElementById('edit-cover-preview');
@@ -145,6 +150,20 @@
         const modal = document.getElementById('editSongModal');
         modal.classList.add('hidden');
         modal.classList.remove('flex');
+    }
+
+    function openReplaceFromEdit() {
+        if (document.getElementById('edit-is-podcast').value) return;
+        const song = {
+            File: document.getElementById('edit-file').value,
+            Title: document.getElementById('edit-title').value || document.getElementById('edit-file').value,
+            Artist: document.getElementById('edit-artist').value || 'Unknown',
+            Album: document.getElementById('edit-album').value || 'Unknown',
+            Year: document.getElementById('edit-year').value || 'Unknown',
+            CoverArt: document.getElementById('edit-cover-art-data').value || null,
+        };
+        closeEditModal();
+        if (typeof window.openReplaceModal === 'function') window.openReplaceModal(song);
     }
 
     function removeCoverImage() {

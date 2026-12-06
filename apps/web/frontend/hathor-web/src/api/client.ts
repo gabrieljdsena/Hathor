@@ -327,6 +327,7 @@ export interface DownloadJob {
   error: string | null
   filename: string | null
   isPodcast: boolean
+  mode: 'download' | 'replace' | string
 }
 
 export interface Lyrics {
@@ -822,6 +823,8 @@ export const api = {
       }),
     }),
   downloadJobs: (limit = 8) => request<DownloadJob[]>(`/downloads?limit=${limit}`),
+  downloadJob: (qid: string) =>
+    request<DownloadJob>(`/downloads/${encodeURIComponent(qid)}`),
   retryDownload: (qid: string) => request<void>(`/downloads/${qid}/retry`, { method: 'POST' }),
   redownload: (
     url: string,
@@ -934,6 +937,14 @@ export const api = {
   // library metadata + delete
   song: (file: string, includeCover = false) =>
     request<Song>(`/songs/${encodeURIComponent(file)}?includeCover=${includeCover}`),
+  // Identity-preserving source replace: the server downloads the candidate,
+  // swaps bytes under the same filename and keeps tags/date/playlists. Poll
+  // downloadJob(qid) for progress; other devices see the new link in sync.
+  replaceSongSource: (file: string, url: string) =>
+    request<{ qid: string }>(`/songs/${encodeURIComponent(file)}/replace`, {
+      method: 'POST',
+      body: JSON.stringify({ Url: url }),
+    }),
   patchSong: (file: string, patch: MetadataPatch) =>
     request<{ song: Song; resumeSec: number; pending: boolean }>(`/songs/${encodeURIComponent(file)}`, {
       method: 'PATCH',

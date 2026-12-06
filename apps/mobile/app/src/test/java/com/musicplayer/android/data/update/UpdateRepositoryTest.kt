@@ -17,7 +17,7 @@ import java.security.MessageDigest
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = android.app.Application::class)
+@Config(application = android.app.Application::class, sdk = [34])
 class UpdateRepositoryTest {
 
     private lateinit var context: Context

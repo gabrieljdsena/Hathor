@@ -56,6 +56,10 @@ interface PlayerStore extends PlayerState {
   skipPrev: () => Promise<void>
   toggleRepeat: () => Promise<void>
   syncAudio: () => void
+  // Force-reload the current file after an identity-preserving Replace swapped
+  // its bytes under the same name (syncEngine ignores same-filename reloads).
+  // Restores the captured position and play state.
+  reloadCurrent: (positionSec: number, resume: boolean) => Promise<void>
   // Volume normalization (client-side leveling): browser-local only, never
   // synced — no server setting exists for it (unlike volume/crossfade).
   normalize: boolean
@@ -876,6 +880,39 @@ export const usePlayer = create<PlayerStore>((set, get) => ({
   // (used after remote-style mutations that don't go through playSong).
   syncAudio: () => {
     syncEngine(get())
+  },
+
+  reloadCurrent: async (positionSec, resume) => {
+    const song = get().currentSong
+    if (!song) return
+    cancelPlaybackIntent()
+    engine.ensureContext()
+    // Bust the media cache: Replace changes the bytes under an unchanged
+    // filename/URL, and audio elements may otherwise replay the old buffer.
+    // load(null) is required because engine.load ignores a same-file URL.
+    const track = toTrack(song)
+    engine.load(null, false)
+    engine.load(
+      { ...track, url: `${track.url}&v=${Date.now()}` },
+      resume,
+      true,
+    )
+    engine.seek(positionSec)
+    set({ positionSec, isPlaying: resume })
+    try {
+      await api.seek(positionSec)
+      if (resume) {
+        const state = await api.resume()
+        set(state)
+        syncEngine(state)
+      } else {
+        const state = await api.pause(positionSec, song.file)
+        set({ ...state, isPlaying: false })
+        engine.pause()
+      }
+    } catch {
+      // Best effort: the next refresh re-converges with the server.
+    }
   },
 }))
 

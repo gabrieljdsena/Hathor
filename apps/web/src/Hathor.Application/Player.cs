@@ -454,7 +454,8 @@ internal static class PendingEditHooks
 public sealed class QueueHandler(
     IPlaybackStateRepository playback,
     ISongReadModel songs,
-    IPlaybackHub hub) :
+    IPlaybackHub hub,
+    PendingMetadataApplier? pendingEdits = null) :
     IRequestHandler<ReplaceQueueCommand, PlayerStateDto>,
     IRequestHandler<AddToQueueCommand, PlayerStateDto>,
     IRequestHandler<PlayNextCommand, PlayerStateDto>,
@@ -524,8 +525,24 @@ public sealed class QueueHandler(
     public async Task<PlayerStateDto> Handle(JumpQueueCommand cmd, CancellationToken ct)
     {
         var state = await playback.GetOrCreateAsync(cmd.UserId, ct);
-        state.JumpToIndex(cmd.Index);
-        return await SaveAndBroadcast(cmd.UserId, state, ct);
+        var oldFile = state.CurrentFile;
+        if (cmd.Index < 0 || cmd.Index >= state.NextFiles.Count)
+            return await SaveAndBroadcast(cmd.UserId, state, ct);
+
+        // Resolve podcast-ness per file (mixed queues) and actually start the
+        // clicked track. The previous trim-only implementation removed the
+        // row without playing it, which looked like "click removes from queue".
+        var target = state.NextFiles[cmd.Index];
+        var resolved = await songs.GetByFileAsync(cmd.UserId, target, includeCover: false, ct);
+        var jumped = state.JumpToIndex(cmd.Index, resolved?.IsPodcast ?? false, DateTime.UtcNow);
+        if (jumped is not null && !state.CurrentIsPodcast)
+            PlayerEvents.RaiseSongPlayed(cmd.UserId, jumped, state.CurrentPlaylistId);
+
+        if (pendingEdits is not null)
+            await PendingEditHooks.ApplyForLeftFileAsync(
+                pendingEdits, cmd.UserId, oldFile, state.CurrentFile, ct);
+
+        return await SaveAndBroadcast(cmd.UserId, state, ct, broadcastQueue: true);
     }
 
     private async Task<PlayerStateDto> SaveAndBroadcast(Guid userId, PlaybackState state, CancellationToken ct, bool broadcastState = true, bool broadcastQueue = false)

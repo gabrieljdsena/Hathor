@@ -545,3 +545,38 @@ public sealed class ReplaceQueueBroadcastTests
             userId, Arg.Any<Dtos.PlayerStateDto>(), Arg.Any<CancellationToken>());
     }
 }
+
+public sealed class QueueJumpTests
+{
+    [Fact]
+    public async Task Jump_PlaysClickedTrack_AndTrimsQueue()
+    {
+        var playback = Substitute.For<IPlaybackStateRepository>();
+        var songs = Substitute.For<ISongReadModel>();
+        var hub = Substitute.For<IPlaybackHub>();
+        var userId = Guid.NewGuid();
+        var state = new PlaybackState
+        {
+            UserId = userId,
+            CurrentFile = "cur.mp3",
+            IsPlaying = true,
+            NextFiles = ["a.mp3", "b.mp3", "c.mp3"],
+        };
+        playback.GetOrCreateAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(state);
+        songs.GetByFileAsync(userId, "b.mp3", false, Arg.Any<CancellationToken>())
+            .Returns(new Dtos.SongDto(
+                "b.mp3", "Artist", "B", "Album", "2020", 100, null, null));
+        songs.GetManyAsync(Arg.Any<Guid>(), Arg.Any<IEnumerable<string>>(),
+                Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(new List<Dtos.SongDto>());
+
+        var dto = await new QueueHandler(playback, songs, hub).Handle(
+            new JumpQueueCommand(userId, 1), CancellationToken.None);
+
+        state.CurrentFile.Should().Be("b.mp3");
+        state.NextFiles.Should().Equal("c.mp3");
+        state.PrevFiles.Should().Contain("cur.mp3");
+        state.IsPlaying.Should().BeTrue();
+        dto.CurrentSong!.File.Should().Be("b.mp3");
+    }
+}

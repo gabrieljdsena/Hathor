@@ -6,7 +6,10 @@ import Icon from '../components/ui/icons'
 import ConfirmModal from '../components/ui/ConfirmModal'
 import Modal from '../components/ui/Modal'
 import VideoPreview from '../components/ui/VideoPreview'
+import { evictCoverCache } from '../components/ui/CoverArt'
 import { EmptyState } from '../components/ui/states'
+import { usePlayer } from '../store/player'
+import { engine } from '../audio/engine'
 import { formatDuration } from '../lyrics'
 import { isBotCheckError } from '../utils/youtube'
 
@@ -47,9 +50,8 @@ export default function Download() {
     // issues zero requests instead of one every 2.5s forever.
     refetchInterval: (query) => {
       const list = (query.state.data ?? []) as DownloadJob[]
-      const active = list.some(
-        (j) => j.status !== 'completed' && j.status !== 'failed' && j.status !== 'cancelled',
-      )
+      const terminal = new Set(['done', 'completed', 'failed', 'cancelled'])
+      const active = list.some((j) => !terminal.has(j.status))
       return active ? 2500 : false
     },
   })
@@ -96,15 +98,75 @@ export default function Download() {
     setSearching(false)
   }
 
+  // Owned files use the identity-preserving Replace path (same as desktop/
+  // mobile): old tags/date/playlists survive, only the link and bytes change.
+  // The new link is what every sync client compares to detect a replacement.
+  const pollReplace = async (
+    qid: string,
+    file: string,
+    isCurrent: boolean,
+    position: number,
+    wasPlaying: boolean,
+  ) => {
+    for (let i = 0; i < 600; i++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1000))
+      let job: DownloadJob
+      try {
+        job = await api.downloadJob(qid)
+      } catch {
+        return
+      }
+      if (job.status === 'done') {
+        evictCoverCache(file)
+        for (const key of [
+          'songs', 'song-count', 'songs-recent', 'songs-recently-played',
+          'artist-songs', 'album-songs', 'daily-mix', 'playlist-songs', 'playlists',
+        ]) void queryClient.invalidateQueries({ queryKey: [key] })
+        setNotice('Audio replaced. Title, artist, cover, playlists and history were kept.')
+        await usePlayer.getState().refresh().catch(() => {})
+        if (isCurrent) {
+          await usePlayer
+            .getState()
+            .reloadCurrent(position, wasPlaying)
+            .catch(() => {})
+        }
+        return
+      }
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        setNotice(job.error || 'Replacement failed.')
+        if (isCurrent && wasPlaying) void usePlayer.getState().toggle()
+        return
+      }
+    }
+  }
+
   const requestDownload = async (
     url: string,
     title: string,
     targetFile: string | null = null,
   ) => {
     try {
-      await api.submitDownload(url, title, null, isPodcast, targetFile)
-      setNotice(isPodcast ? `Podcast queued: ${title}` : `Download queued: ${title}`)
-      void queryClient.invalidateQueries({ queryKey: ['download-jobs'] })
+      if (targetFile && !isPodcast) {
+        const player = usePlayer.getState()
+        const isCurrent = player.currentSong?.file === targetFile
+        const position = isCurrent ? engine.time() : 0
+        const wasPlaying = isCurrent && player.isPlaying
+        if (isCurrent && wasPlaying) {
+          try {
+            await player.toggle()
+          } catch {
+            // Best effort: the server still swaps the bytes.
+          }
+        }
+        const { qid } = await api.replaceSongSource(targetFile, url)
+        setNotice(`Replacing source: ${title}`)
+        void queryClient.invalidateQueries({ queryKey: ['download-jobs'] })
+        void pollReplace(qid, targetFile, isCurrent, position, wasPlaying)
+      } else {
+        await api.submitDownload(url, title, null, isPodcast, targetFile)
+        setNotice(isPodcast ? `Podcast queued: ${title}` : `Download queued: ${title}`)
+        void queryClient.invalidateQueries({ queryKey: ['download-jobs'] })
+      }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Download failed.')
     } finally {

@@ -225,6 +225,7 @@ public static class InfrastructureServiceExtensions
         services.AddHostedService(sp =>
             (Maintenance.PotProtectionService)sp.GetRequiredService<Maintenance.IPotProtection>());
         services.AddSingleton<Application.Ports.ILoudnessAnalyzer, Enrichment.LoudnessAnalyzer>();
+        services.AddScoped<Application.Ports.ISongSourceReplacer, Ingest.SongSourceReplacer>();
         services.AddSingleton<Application.Ingest.IDownloadQueue, Ingest.DownloadQueueService>();
         services.AddScoped<Application.Ports.IITunesClient, Enrichment.ITunesClientImpl>();
         services.AddScoped<Application.Ports.IRomanizerBackend>(sp =>
