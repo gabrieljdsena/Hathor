@@ -18,15 +18,34 @@ using Serilog.Events;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Logs live beside the data root (C:\ProgramData\Hathor\logs for service
+// installs, ./logs for dev). Never rely on the service CWD (System32).
 // Serilog's SelfLog is off by default: a failing Postgres sink (bad password,
 // unreachable logs DB, full queue) would otherwise fail completely silently.
-// Mirror the file sink's relative "logs" path (Windows service CWD is
-// System32, dev CWD is the project) so failures sit next to hathor-*.log.
+var logDirectory = LogPaths.Resolve(
+    builder.Configuration[LogPaths.DirectoryConfigKey],
+    builder.Configuration["Database:StorageRoot"],
+    Directory.GetCurrentDirectory());
 try
 {
-    var selfLogDir = Path.Combine(Directory.GetCurrentDirectory(), "logs");
-    Directory.CreateDirectory(selfLogDir);
-    var selfLogPath = Path.Combine(selfLogDir, "serilog-self.log");
+    Directory.CreateDirectory(logDirectory);
+    var writeTo = builder.Configuration.GetSection("Serilog:WriteTo").GetChildren().ToList();
+    for (var i = 0; i < writeTo.Count; i++)
+    {
+        if (!string.Equals(writeTo[i]["Name"], "File", StringComparison.OrdinalIgnoreCase))
+            continue;
+        builder.Configuration[$"Serilog:WriteTo:{i}:Args:path"] =
+            Path.Combine(logDirectory, "hathor-.log");
+        break;
+    }
+}
+catch
+{
+    // Read-only location: console logging still works.
+}
+try
+{
+    var selfLogPath = Path.Combine(logDirectory, "serilog-self.log");
     Serilog.Debugging.SelfLog.Enable(message =>
     {
         try
