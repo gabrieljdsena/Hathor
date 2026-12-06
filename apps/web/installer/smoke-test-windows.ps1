@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$SetupPath,
-    [string]$Root = (Join-Path $env:RUNNER_TEMP 'HathorCI'),
+    [string]$Root = 'C:\ProgramData\HathorCI',
+    [string]$LogOutputDir = '',
     [switch]$Force
 )
 
@@ -9,6 +10,11 @@ $ErrorActionPreference = 'Stop'
 if (-not $env:CI -and -not $Force) {
     throw 'Refusing to run the installer smoke test outside CI without -Force.'
 }
+if (-not $LogOutputDir) {
+    $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+    $LogOutputDir = Join-Path $tempRoot 'HathorCI-logs'
+}
+$helperLog = Join-Path $env:TEMP 'HathorWebInstall.log'
 $serviceName = 'HathorCI'
 $postgresService = 'HathorPostgres'
 $port = 5052
@@ -62,6 +68,8 @@ function Remove-TestEnvironment {
 }
 
 try {
+    if (Test-Path $LogOutputDir) { Remove-Item $LogOutputDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $LogOutputDir -Force | Out-Null
     Clean-Root
     New-Item -ItemType Directory -Path $Root -Force | Out-Null
 
@@ -97,11 +105,20 @@ try {
     if (Test-Path $dataRoot) { throw 'Test data root still exists' }
     Write-Host 'WINDOWS INSTALLER SMOKE PASS'
 } finally {
+    try {
+        New-Item -ItemType Directory -Path $LogOutputDir -Force | Out-Null
+        foreach ($log in @($installLog, $uninstallLog, $helperLog)) {
+            if (Test-Path $log) {
+                Copy-Item -LiteralPath $log -Destination $LogOutputDir -Force
+            }
+        }
+    } catch { }
+    if (Test-Path $installLog) { Get-Content $installLog -Tail 60 }
+    if (Test-Path $uninstallLog) { Get-Content $uninstallLog -Tail 60 }
+    if (Test-Path $helperLog) { Get-Content $helperLog -Tail 60 }
     Remove-TestServices
     Remove-NetFirewallRule -DisplayName 'Hathor' -ErrorAction SilentlyContinue
     Remove-Item -Path 'HKLM:\Software\Hathor\Web' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-TestEnvironment
     Clean-Root
-    if (Test-Path $installLog) { Get-Content $installLog -Tail 40 }
-    if (Test-Path $uninstallLog) { Get-Content $uninstallLog -Tail 40 }
 }
