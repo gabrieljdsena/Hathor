@@ -56,6 +56,15 @@ try {
     # The installed copy reads version.json next to Hathor.exe. PyInstaller's
     # bundled copy lives under _internal as a fallback.
     Copy-Item -LiteralPath $versionPath -Destination (Join-Path $appDir 'version.json') -Force -ErrorAction Stop
+
+    # pythonnet loads Python.Runtime.dll through .NET Framework. Without this
+    # config, Windows blocks that load when the zip was downloaded in a browser
+    # (Mark-of-the-Web), and Hathor exits before the window opens.
+    $configPath = Join-Path $root 'Hathor.exe.config'
+    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+        throw "Missing Hathor.exe.config: $configPath"
+    }
+    Copy-Item -LiteralPath $configPath -Destination (Join-Path $appDir 'Hathor.exe.config') -Force -ErrorAction Stop
     foreach ($forbidden in @('music_player.db', '.env', 'hathor.log')) {
         if (Test-Path (Join-Path $appDir $forbidden)) {
             throw "Refusing to package user data: $forbidden"
