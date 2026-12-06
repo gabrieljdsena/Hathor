@@ -4,7 +4,6 @@ using Hathor.Domain.Entities;
 using Hathor.Infrastructure.Ef;
 using Hathor.Infrastructure.Library;
 using Hathor.Infrastructure.Repositories;
-using Hathor.Infrastructure.Repositories;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
 

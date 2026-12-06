@@ -2,6 +2,8 @@ using Hathor.Infrastructure.Ef;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
+[assembly: Xunit.CollectionBehavior(DisableTestParallelization = true)]
+
 namespace Hathor.Api.Tests;
 
 // Ephemeral Postgres databases for API tests (LibraryFixture gives every

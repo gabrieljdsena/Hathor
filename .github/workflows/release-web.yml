@@ -263,7 +263,17 @@ jobs:
         run: |
           $setup = Get-ChildItem artifacts -Filter 'hathor-web-*-win-x64-setup.exe' | Select-Object -First 1
           if (-not $setup) { throw 'Installer artifact not found' }
-          ./apps/web/installer/smoke-test-windows.ps1 -SetupPath $setup.FullName -Root (Join-Path $env:RUNNER_TEMP 'HathorCI')
+          ./apps/web/installer/smoke-test-windows.ps1 -SetupPath $setup.FullName `
+            -Root 'C:\ProgramData\HathorCI' `
+            -LogOutputDir (Join-Path $env:RUNNER_TEMP 'HathorCI-logs')
+
+      - name: Upload smoke-test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-smoke-logs
+          path: ${{ runner.temp }}/HathorCI-logs
+          if-no-files-found: ignore
 
   linux-smoke:
     name: Linux installer smoke test
