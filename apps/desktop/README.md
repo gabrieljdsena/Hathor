@@ -130,8 +130,8 @@ The build is emitted to `dist/Hathor/`.
 
 ```json
 {
-  "versionCode": 10,
-  "versionName": "1.0.9-hathor"
+  "versionCode": 11,
+  "versionName": "1.0.10-hathor"
 }
 ```
 
@@ -143,9 +143,13 @@ without an SMB destination:
 ```
 
 The script runs the Python/JS tests, rebuilds Tailwind, builds the PyInstaller
-folder, copies `version.json` next to `Hathor.exe`, and creates
-`dist/hathor-desktop-<versionCode>-<versionName>.zip`. It refuses to package
-`music_player.db` or `hathor.log`.
+folder, copies `version.json` and `Hathor.exe.config` next to `Hathor.exe`, and
+creates `dist/hathor-desktop-<versionCode>-<versionName>.zip`. It refuses to
+package `music_player.db` or `hathor.log`.
+
+`Hathor.exe.config` is required on Windows: it lets .NET Framework load the
+bundled pythonnet `Python.Runtime.dll` even when the zip was downloaded in a
+browser and Windows applied Mark-of-the-Web. Do not remove it from the package.
 
 Merge the version bump into `main`; the GitHub workflow creates the
 `desktop-v<version without -hathor>` tag and publishes the zip automatically.

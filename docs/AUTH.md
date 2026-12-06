@@ -69,6 +69,9 @@ Client tests:
 
 ## Releases
 
+- Desktop `desktop-v1.0.10` — build 11, `1.0.10-hathor`; Windows packages ship
+  `Hathor.exe.config` so browser-downloaded zips can load pythonnet after
+  Windows applies Mark-of-the-Web.
 - Desktop `desktop-v1.0.9` — build 10, `1.0.9-hathor`; song-source Replace with
   candidate preview and sync-aware conflict handling, plus the Linux one-command
   installer, corrected sidebar icons, dedicated login screen and GitHub Releases

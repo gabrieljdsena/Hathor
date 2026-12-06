@@ -58,6 +58,9 @@ system (zinc-950 + orange glass), rebuilt as a real client/server product:
 any headless client (mobile app, CLI, Home Assistant) can drive playback
 through the REST + SignalR API — the React UI is just one client.
 
+Release installers: Windows setup and Linux tarball, with local or external
+PostgreSQL. See [apps/web/INSTALL.md](apps/web/INSTALL.md).
+
 - `src/Hathor.Api/` — REST (`/api/v1/...`), SignalR hubs, JWT + API keys (`hth_`), Swagger
 - `src/Hathor.Domain/` + `src/Hathor.Application/` — DDD + CQRS (EF Core writes, Dapper reads)
 - `src/Hathor.Infrastructure/` — EF + Dapper, yt-dlp/FFmpeg ingest, iTunes/lrclib clients
@@ -72,7 +75,7 @@ docker compose up        # API + Worker + Postgres + web
 cd frontend/hathor-web; npm install; npm run dev
 ```
 
-Parity spec: `apps/web/IMPLEMENTATION_PLAN.md`.
+Release/installer plan: `apps/web/INSTALLER_PLAN.md`.
 
 ### 3. Mobile — `apps/mobile/`
 

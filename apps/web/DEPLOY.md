@@ -3,6 +3,8 @@
 Same flow as myhomelab: build with a script, run as a Windows service.
 The API self-hosts the React SPA (same origin, no vite/nginx needed).
 
+End-user install, upgrade and uninstall: [INSTALL.md](INSTALL.md).
+
 ## First time (elevated PowerShell)
 
 ```powershell
@@ -25,6 +27,67 @@ Restart-Service Hathor
 ```
 
 Open `http://localhost:5051` (API + UI same origin).
+
+## Windows installer
+
+Build the release installer with Inno Setup 6 installed:
+
+```powershell
+cd C:\Users\gabriel\code\Hathor\apps\web
+.\scripts\package-installer.ps1
+```
+
+The installer is written to
+`artifacts\web\hathor-web-<version>-win-x64-setup.exe`. It bundles a local
+PostgreSQL 16 instance by default, can use an existing PostgreSQL server, and
+downloads FFmpeg + yt-dlp during setup. The uninstaller removes the service,
+environment variables, firewall rule, logs, tools and local database by
+default; user media is removed only when explicitly selected.
+
+Silent install parameters include `/PORT`, `/DATAROOT`, `/SONGS`, `/PODCASTS`,
+`/DBMODE`, `/DBHOST`, `/DBPORT`, `/DBNAME`, `/DBUSER`, `/DBPASSWORD`,
+`/SERVICE`, `/ALLOWLAN`, `/SKIPTOOLS` and `/DIR`.
+
+## Linux installer
+
+Download the `hathor-web-<version>-linux-x64.tar.gz` release asset, extract it,
+and run the installer as root:
+
+```bash
+tar -xzf hathor-web-<version>-linux-x64.tar.gz
+cd hathor-web-<version>-linux-x64
+sudo ./install-web.sh
+```
+
+The default install uses local PostgreSQL, creates the `hathor` system user and
+systemd service, stores data in `/var/lib/hathor`, and downloads FFmpeg +
+yt-dlp into `/var/lib/hathor/tools`. Use `--external-db` for an existing
+PostgreSQL server, `--no-lan` for localhost-only access, or `--skip-tools` to
+skip media downloads.
+
+```bash
+sudo ./install-web.sh --update
+sudo ./install-web.sh --uninstall
+```
+
+Uninstall removes the service, environment, app files, logs, tools and local
+database by default. User media is removed only with `--remove-media`; use
+`--keep-db` or `--keep-tools` to preserve dependencies.
+
+## Web releases
+
+Push a `web-v*` tag (or run the `Release web` workflow from `main`) after
+updating `apps/web/version.json`. The workflow runs the web tests, builds the
+Windows installer and Linux tarball, runs installer smoke tests, and publishes:
+
+- `hathor-web-<version>-win-x64-setup.exe`
+- `hathor-web-<version>-linux-x64.tar.gz`
+- `install-web.sh`
+- `THIRD_PARTY_NOTICES.md`
+- `SHA256SUMS.txt`
+
+Windows signing is optional and uses the `WINDOWS_CERT_BASE64` and
+`WINDOWS_CERT_PASSWORD` repository secrets.
 
 ## Android APK updates (legacy server channel)
 
@@ -109,6 +172,13 @@ changes on the server just run `build.ps1`; after changing the drop folder,
 re-run `install-service.ps1` and restart the service.
 
 ## Notes
+
+- Logs are written beside `Database:StorageRoot` (for example
+  `C:\ProgramData\Hathor\logs\hathor-*.log`) instead of the service working
+  directory. Override with the `Hathor__LogDirectory` machine environment
+  variable.
+- `scripts/package.ps1` and `scripts/package-linux.sh` build self-contained
+  release payloads under `apps/web/artifacts/web/`.
 
 - YouTube bot-check protection: when downloads fail with "Sign in to
   confirm you're not a bot", open Settings → System → "YouTube bot-check

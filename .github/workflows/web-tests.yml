@@ -9,6 +9,7 @@ on:
     paths:
       - "apps/web/**"
       - ".github/workflows/web-tests.yml"
+  workflow_call:
 
 permissions:
   contents: read

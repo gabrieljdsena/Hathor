@@ -33,6 +33,24 @@ class PackagingTests(unittest.TestCase):
             self.assertIn(f"'{name}'", spec, name)
         self.assertNotIn("('node_modules'", spec)
 
+    def test_windows_package_ships_motw_safe_pythonnet_config(self):
+        config = self.root / "Hathor.exe.config"
+        self.assertTrue(config.is_file(), "Hathor.exe.config is missing")
+        self.assertIn(
+            "loadFromRemoteSources",
+            config.read_text(encoding="utf-8"),
+        )
+
+        release = (self.root / "scripts" / "release.ps1").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Hathor.exe.config", release)
+
+        updater = (self.root / "services" / "app_update.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("'Hathor.exe.config'", updater)
+
     def test_frontend_assets_are_vendored_under_ui(self):
         for relative in (
             "ui/notyf.min.css",

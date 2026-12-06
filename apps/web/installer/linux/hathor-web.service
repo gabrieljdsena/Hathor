@@ -1,0 +1,22 @@
+[Unit]
+Description=Hathor Web
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@GROUP@
+WorkingDirectory="@APP_DIR@"
+EnvironmentFile="@ENV_FILE@"
+ExecStart="@APP_DIR@/Hathor.Api"
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths="@DATA_DIR@" "@SONGS_DIR@" "@PODCASTS_DIR@"
+SyslogIdentifier=hathor
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,355 @@
+name: Release web
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "web-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (blank = web-v<versionName without -hathor>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  guard:
+    name: Verify main-only release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      ref: ${{ steps.verify.outputs.ref }}
+      tag: ${{ steps.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'push' && github.ref || 'main' }}
+
+      - name: Verify release commit is on main
+        id: verify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          tag=""
+          ref="$WORKFLOW_REF"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$WORKFLOW_REF_NAME" != "main" ]; then
+              echo "::error::Release workflow must be dispatched from main (got $WORKFLOW_REF_NAME)."
+              exit 1
+            fi
+            if [ -n "$INPUT_TAG" ]; then
+              tag="$INPUT_TAG"
+              ref="refs/tags/$tag"
+              git fetch --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
+            else
+              ref="refs/heads/main"
+            fi
+          elif [ "$WORKFLOW_REF_TYPE" = "tag" ]; then
+            tag="$WORKFLOW_REF_NAME"
+          fi
+
+          case "$tag" in
+            ""|web-v*) ;;
+            *)
+              echo "::error::Unexpected release tag '$tag' (expected web-v*)."
+              exit 1
+              ;;
+          esac
+
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          sha="$(git rev-parse HEAD)"
+          if [ -n "$tag" ]; then
+            sha="$(git rev-parse "${tag}^{commit}")"
+          fi
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error::Release commit $sha is not reachable from origin/main."
+            echo "::error::Create the tag on a commit merged into main; develop never publishes."
+            exit 1
+          fi
+
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Verified $tag at $sha (reachable from origin/main)."
+
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    needs: guard
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
+
+      - name: Resolve tag and skip existing releases
+        id: version
+        shell: bash
+        env:
+          GUARD_TAG: ${{ needs.guard.outputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("apps/web/version.json"))["versionName"])')"
+          test -n "$version"
+          tag_version="${version%-hathor}"
+          expected_tag="web-v${tag_version}"
+          if [ -n "$GUARD_TAG" ] && [ "$GUARD_TAG" != "$expected_tag" ]; then
+            echo "::error::Release tag $GUARD_TAG does not match $expected_tag."
+            exit 1
+          fi
+          release_tag="${GUARD_TAG:-$expected_tag}"
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${release_tag}")"
+          case "$status" in
+            200) should_release="false"; echo "Release $release_tag already exists; skipping." ;;
+            404) should_release="true" ;;
+            *)
+              echo "::error::Could not check release $release_tag (HTTP $status)."
+              exit 1
+              ;;
+          esac
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+          echo "should_release=$should_release" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Web tests
+    needs: [guard, version]
+    if: needs.version.outputs.should_release == 'true'
+    uses: ./.github/workflows/web-tests.yml
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    needs: [guard, version, tests]
+    if: needs.version.outputs.should_release == 'true'
+    timeout-minutes: 45
+    env:
+      WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./apps/web/scripts/package-installer.ps1
+
+      - name: Sign installer
+        if: env.WINDOWS_CERT_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'hathor-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+          $setup = Get-ChildItem apps/web/artifacts/web/hathor-web-*-win-x64-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw 'Installer not found' }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) {
+            $command = Get-Command signtool.exe -ErrorAction SilentlyContinue
+            if ($command) { $signtool = $command.Source }
+          }
+          if (-not $signtool) { throw 'signtool.exe not found' }
+          $signtoolPath = if ($signtool -is [System.IO.FileInfo]) { $signtool.FullName } else { $signtool }
+          & $signtoolPath sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $setup.FullName
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE)" }
+          Remove-Item $pfx -Force
+
+      - name: Refresh installer checksum
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem apps/web/artifacts/web/hathor-web-*-win-x64-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw 'Installer not found' }
+          $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $($setup.Name)" | Set-Content "$($setup.FullName).sha256" -Encoding ASCII
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-windows
+          path: apps/web/artifacts/web/hathor-web-*-win-x64-setup.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux package
+    runs-on: ubuntu-latest
+    needs: [guard, version, tests]
+    if: needs.version.outputs.should_release == 'true'
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck
+
+      - name: Check Linux scripts
+        run: |
+          bash -n apps/web/installer/linux/install-web.sh
+          bash -n apps/web/installer/linux/smoke-test.sh
+          shellcheck apps/web/installer/linux/install-web.sh apps/web/installer/linux/smoke-test.sh apps/web/scripts/package-linux.sh
+
+      - name: Build Linux package
+        run: bash apps/web/scripts/package-linux.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-linux
+          path: apps/web/artifacts/web/hathor-web-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  windows-smoke:
+    name: Windows installer smoke test
+    runs-on: windows-latest
+    needs: [guard, version, windows]
+    if: needs.version.outputs.should_release == 'true'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-windows
+          path: artifacts
+
+      - name: Run installer smoke test
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem artifacts -Filter 'hathor-web-*-win-x64-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'Installer artifact not found' }
+          ./apps/web/installer/smoke-test-windows.ps1 -SetupPath $setup.FullName -Root (Join-Path $env:RUNNER_TEMP 'HathorCI')
+
+  linux-smoke:
+    name: Linux installer smoke test
+    runs-on: ubuntu-latest
+    needs: [guard, version, linux]
+    if: needs.version.outputs.should_release == 'true'
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-linux
+          path: artifacts
+
+      - name: Run Linux installer smoke test
+        run: |
+          tarball="$(find artifacts -name 'hathor-web-*-linux-x64.tar.gz' -print -quit)"
+          test -n "$tarball"
+          docker run --rm \
+            -v "$PWD:/work" \
+            -v "$PWD/artifacts:/artifacts" \
+            ubuntu:24.04 \
+            bash /work/apps/web/installer/linux/smoke-test.sh "/artifacts/$(basename "$tarball")"
+
+  publish:
+    name: Publish GitHub release
+    runs-on: ubuntu-latest
+    needs: [guard, version, windows, linux, windows-smoke, linux-smoke]
+    if: needs.version.outputs.should_release == 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.guard.outputs.ref }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Add Linux installer and notices
+        run: |
+          cp apps/web/installer/linux/install-web.sh release-assets/install-web.sh
+          cp apps/web/installer/THIRD_PARTY_NOTICES.md release-assets/THIRD_PARTY_NOTICES.md
+
+      - name: Checksums
+        run: |
+          cd release-assets
+          sha256sum -- * | sort -k2 > SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Hathor Web ${{ needs.version.outputs.tag }}
+          body: |
+            Hathor Web release.
+
+            Windows: download and run `hathor-web-*-win-x64-setup.exe`.
+            The installer registers the Hathor service, installs a local
+            PostgreSQL 16 database by default, and downloads FFmpeg + yt-dlp.
+            The uninstaller removes the service, app data, logs, tools and
+            local database by default; user media is preserved unless selected.
+
+            Linux:
+
+                curl -fsSL https://github.com/gabrieljdsena/Hathor/releases/download/${{ needs.version.outputs.tag }}/install-web.sh | sudo bash
+
+            Or download `hathor-web-*-linux-x64.tar.gz`, extract it, and run
+            `sudo ./install-web.sh`. Use `--external-db` for an existing
+            PostgreSQL server, `--no-lan` for localhost-only access, or
+            `--skip-tools` to skip FFmpeg/yt-dlp downloads.
+
+            Full install/upgrade/uninstall guide:
+            https://github.com/gabrieljdsena/Hathor/blob/${{ needs.version.outputs.tag }}/apps/web/INSTALL.md
+
+            `SHA256SUMS.txt` contains checksums for all release assets.
+            The Windows installer is unsigned unless a signing certificate is
+            configured.
+          files: |
+            release-assets/*.exe
+            release-assets/*.tar.gz
+            release-assets/install-web.sh
+            release-assets/THIRD_PARTY_NOTICES.md
+            release-assets/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true

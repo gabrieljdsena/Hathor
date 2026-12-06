@@ -378,7 +378,7 @@ $ErrorActionPreference = 'Stop'
 $script:Started = $false
 $script:CanRestart = $true
 $script:BackupDir = Join-Path $InstallDir ('.hathor-backup-' + [Guid]::NewGuid().ToString('N'))
-$script:AppItems = @('Hathor.exe', '_internal', 'version.json')
+$script:AppItems = @('Hathor.exe', 'Hathor.exe.config', '_internal', 'version.json')
 
 function Write-Log {
     param([string]$Message)
