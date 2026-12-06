@@ -2,6 +2,8 @@ using Hathor.Infrastructure.Ef;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
+[assembly: Xunit.CollectionBehavior(DisableTestParallelization = true)]
+
 namespace Hathor.Application.Tests;
 
 // Ephemeral Postgres databases for handler tests (real SQL incl.

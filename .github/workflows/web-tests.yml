@@ -48,13 +48,45 @@ jobs:
         working-directory: apps/web
         run: dotnet restore Hathor.slnx
 
-      - name: Run tests
+      - name: Build
+        working-directory: apps/web
+        run: dotnet build Hathor.slnx --configuration Release --no-restore
+
+      - name: Run domain tests
         working-directory: apps/web
         run: >-
-          dotnet test Hathor.slnx
+          dotnet test tests/Hathor.Domain.Tests/Hathor.Domain.Tests.csproj
           --configuration Release
+          --no-build
           --no-restore
           --logger "console;verbosity=normal"
+          --blame-hang
+          --blame-hang-dump-type none
+          --blame-hang-timeout 10m
+
+      - name: Run application tests
+        working-directory: apps/web
+        run: >-
+          dotnet test tests/Hathor.Application.Tests/Hathor.Application.Tests.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --logger "console;verbosity=normal"
+          --blame-hang
+          --blame-hang-dump-type none
+          --blame-hang-timeout 10m
+
+      - name: Run API tests
+        working-directory: apps/web
+        run: >-
+          dotnet test tests/Hathor.Api.Tests/Hathor.Api.Tests.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --logger "console;verbosity=normal"
+          --blame-hang
+          --blame-hang-dump-type none
+          --blame-hang-timeout 10m
 
       - name: Upload test reports
         if: always()
