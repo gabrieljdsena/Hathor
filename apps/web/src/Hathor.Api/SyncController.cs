@@ -59,7 +59,9 @@ public sealed class SyncController(IMediator mediator, ILibraryStorage storage) 
         var path = isPodcast
             ? storage.PodcastPath(CurrentUserId(), file)
             : storage.SongPath(CurrentUserId(), file);
-        return PhysicalFile(path, "audio/mpeg", enableRangeProcessing: true);
+        // Same delete-sharing stream as /stream so a web Replace is not
+        // blocked by an in-flight desktop/mobile pull.
+        return AudioStreams.Open(path);
     }
 
     // Raw MP3 bytes for push: stores the file in the shared library folder

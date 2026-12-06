@@ -12,6 +12,7 @@ import { useChapterAutoSkip, useChapterJump } from './ui/PodcastTimestamps'
 import { useResumeSpot } from './ui/ResumeSpot'
 import ResumeBento from './ui/ResumeBento'
 import SongMenu, { type SongMenuHandle } from './ui/SongMenu'
+import { usePendingEditApplied } from '../hooks/usePendingEditApplied'
 
 // Self-ticking progress row (engine media time; display-only).
 // One instance per layout (mobile stacked / desktop column).
@@ -236,6 +237,7 @@ export default function PlayerBar({
   // Granular subscriptions: the 500ms progress ticker writes store state
   // elsewhere, so subscribing field-by-field keeps the bar from re-rendering
   // on every unrelated change (queue edits, position polls).
+  usePendingEditApplied()
   const currentSong = usePlayer((s) => s.currentSong)
   const isPlaying = usePlayer((s) => s.isPlaying)
   const volume = usePlayer((s) => s.volume)

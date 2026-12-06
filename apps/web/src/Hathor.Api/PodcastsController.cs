@@ -140,7 +140,7 @@ public sealed class PodcastsController(
         }
         if (userId is null) return Unauthorized();
         if (!storage.PodcastExists(userId.Value, file)) return NotFound();
-        return PhysicalFile(storage.PodcastPath(userId.Value, file), "audio/mpeg", enableRangeProcessing: true);
+        return AudioStreams.Open(storage.PodcastPath(userId.Value, file));
     }
 
     [HttpPost("scan")]

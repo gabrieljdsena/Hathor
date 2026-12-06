@@ -10,6 +10,7 @@ import { claimMenu, releaseMenu, subscribeMenu } from './menuBus'
 import { GhostButton, PrimaryButton } from './fields'
 import EditSongModal from './EditSongModal'
 import MetadataModal from './MetadataModal'
+import ReplaceSongModal from './ReplaceSongModal'
 import SongPlaylistsModal from './SongPlaylistsModal'
 
 export interface SongMenuHandle {
@@ -40,6 +41,7 @@ const SongMenu = forwardRef<
   const [buttonMenu, setButtonMenu] = useState(false)
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null)
   const [editOpen, setEditOpen] = useState(false)
+  const [replaceOpen, setReplaceOpen] = useState(false)
   const [metadataOpen, setMetadataOpen] = useState(false)
   const [playlistsOpen, setPlaylistsOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -149,6 +151,14 @@ const SongMenu = forwardRef<
           .catch(() => {}),
     },
     { key: 'edit', label: 'Edit Info', icon: 'gear' as const, run: () => { close(); setEditOpen(true) } },
+    ...(song.isPodcast
+      ? []
+      : [{
+          key: 'replace',
+          label: 'Replace Source…',
+          icon: 'refresh' as const,
+          run: () => { close(); setReplaceOpen(true) },
+        }]),
     { key: 'metadata', label: 'Get Metadata', icon: 'search' as const, run: () => { close(); setMetadataOpen(true) } },
     ...(canRemoveFromPlaylist
       ? [
@@ -244,11 +254,24 @@ const SongMenu = forwardRef<
         <EditSongModal
           song={song}
           onClose={() => setEditOpen(false)}
+          onReplace={song.isPodcast ? undefined : () => {
+            setEditOpen(false)
+            setReplaceOpen(true)
+          }}
           onSaved={() => {
             setEditOpen(false)
             // EditSongModal already ran the keyed invalidations — a second
             // invalidateQueries here would double every save's refetch fan-out.
             // The edited file may be the current song — resync its display.
+            void usePlayer.getState().refresh().catch(() => {})
+          }}
+        />
+      )}
+      {replaceOpen && (
+        <ReplaceSongModal
+          song={song}
+          onClose={() => setReplaceOpen(false)}
+          onReplaced={() => {
             void usePlayer.getState().refresh().catch(() => {})
           }}
         />

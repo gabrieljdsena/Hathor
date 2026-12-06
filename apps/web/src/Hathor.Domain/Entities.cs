@@ -149,6 +149,10 @@ public sealed class DownloadJob
     // Exact disk filename this job must produce (pull: the remote `file`
     // so the merged row resolves). Null = derive from the title as usual.
     public string? TargetFile { get; set; }
+    // "download" (normal) or "replace" (same filename, old tags/identity
+    // preserved, only DownloadedLink changes). Persisted so retries resume
+    // the correct flow.
+    public string Mode { get; set; } = "download";
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }

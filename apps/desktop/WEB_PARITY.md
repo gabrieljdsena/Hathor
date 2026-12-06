@@ -1,4 +1,4 @@
-# Web → Desktop parity backlog
+# Web â†’ Desktop parity backlog
 
 Snapshot: **2026-11-15**, web at `ecc91e4`, desktop at `95396cb`. This compares
 the React web app (`apps/web/frontend/hathor-web`) with the Python/pywebview
@@ -84,8 +84,8 @@ These are working and should be preserved:
 | D7 | **AI DJ voice & batch handoff** — intro/outro clips, ducking, prefetch, hold/retry at boundaries | `useStartDjSet.ts`, `store/player.ts`, `AiDjController` (mobile) | Done | 2 |
 | D8 | **AI DJ entry points & visualizer** — Home card, player-bar vibe popover, ON AIR nav label, radial visualizer | `views/Home.tsx`, `components/DjVibePopover.tsx`, `VohitheVisualizer.tsx` | Done | 2 |
 | D9 | **Home cards + nav** — AI DJ and Podcasts cards; Songs/Discover/AI DJ nav entries | `views/Home.tsx`, `components/Shell.tsx` | Done | 3 |
-| D10 | **Move podcast ↔ songs** — both directions with confirmation, tags/chapters removal, tombstones | `views/Podcasts.tsx`, `components/ui/SongMenu.tsx` | Done | 3 |
-| D11 | **Playlist cover removal + downscale** — remove cover; resize uploads to ≤800 px JPEG | `components/ui/PlaylistFormModal.tsx` | Done | 3 |
+| D10 | **Move podcast â†” songs** — both directions with confirmation, tags/chapters removal, tombstones | `views/Podcasts.tsx`, `components/ui/SongMenu.tsx` | Done | 3 |
+| D11 | **Playlist cover removal + downscale** — remove cover; resize uploads to â‰¤800 px JPEG | `components/ui/PlaylistFormModal.tsx` | Done | 3 |
 | D12 | **History row menus + full-tab queue** — play next/add queue/edit/playlists/delete/re-download; tab-scoped queue | `views/History.tsx`, `SongMenu.tsx` | Done | 3 |
 | D13 | **Artist/Album shuffle play** | `views/Library.tsx` | Done | 3 |
 | D14 | **Fuzzy/typo-tolerant search** — diacritics, tokens, Damerau-Levenshtein | `utils/fuzzy.ts` | Done | 3 |
@@ -95,6 +95,7 @@ These are working and should be preserved:
 | D18 | **Romaji toggle** | `components/LyricsSheet.tsx` | Done | 4 |
 | D19 | **Playback telemetry** — completion/skip segments for Discover quality | `audio/telemetry.ts`, `POST /player/playback-events` | Done | 4 |
 | D20 | **Live cross-device player hub** — real-time play/pause/next/seek convergence and remote control | `playerHub.ts` | Done | 5 |
+| D21 | **Replace song source** — search/preview a new YouTube source, preserve filename/tags/date/playlists, change only the link + bytes; current track pauses/reloads | `components/ui/ReplaceSongModal.tsx`, `POST /songs/{file}/replace` | Done | 5 |
 
 ### 2.2 Smaller actions inside existing screens
 
@@ -661,7 +662,7 @@ python -m pytest -q
 
 Manual smoke pass on Windows (WebView2):
 
-1. Settings → Web API: Save/Test against the real server; restart and verify
+1. Settings â†’ Web API: Save/Test against the real server; restart and verify
    the values persist; environment/.env is ignored.
 2. Discover: load, filter, dismiss, refresh, play a preview, change tabs,
    seek, start a main song (preview must stop), start a preview while a main
@@ -702,7 +703,7 @@ Suggested test matrix:
 | 2 | **Web login first, API key fallback.** Sign in with the same account as the web app; keep a scoped `hth_` key under Advanced for automation and plain-HTTP LAN installs. Account/API-key management stays web-only. | Reuses the existing server auth system without breaking old installs. |
 | 3 | **Discover downloads are local.** Never enqueue a server download job from desktop. | The desktop already owns files and the local download queue. |
 | 4 | **Preview and AI DJ voice use webview `<audio>`; music stays on `pygame`.** | Preview clips must not fight the single `pygame.mixer.music` stream; Python ducking keeps voice-over-music under our control. |
-| 5 | **Main/preview handoff is explicit.** Preview starts → pause main; main starts → stop preview. | Prevents overlapping audio without a second device-style player state. |
+| 5 | **Main/preview handoff is explicit.** Preview starts â†’ pause main; main starts â†’ stop preview. | Prevents overlapping audio without a second device-style player state. |
 | 6 | **AI DJ mirrors the server queue while active.** Local playback remains authoritative; only forward transitions advance the server. | Required for prefetch/batch rotation and cross-client coherence. |
 | 7 | **Move to Songs/Podcasts is local + tombstones.** Do not depend on the server move endpoint. | Keeps the action working offline and consistent with desktop's sync model. |
 | 8 | **Live player hub starts as polling.** SignalR is optional. | No extra dependency/complexity; polling covers pause/next/seek convergence. |
@@ -741,7 +742,7 @@ Suggested test matrix:
 | 2026-11-15 | **P2.4 — Vohithe screen** | Web-styled page, portrait/visualizer, spoken/typed vibe, commands, feedback, hidden queue. |
 | 2026-11-15 | **P2.5 — entry points** | Home card, player-bar sparkles/popover, ON AIR nav label and shared state bridge. |
 | 2026-11-15 | **P3.1 — Home navigation** | Podcasts card with episode count/play, Daily Mix play button, full card grid. |
-| 2026-11-15 | **P3.2 — library moves** | Collision-safe song↔podcast moves, source cascades/tombstones, current-track stop and queue cleanup. |
+| 2026-11-15 | **P3.2 — library moves** | Collision-safe songâ†”podcast moves, source cascades/tombstones, current-track stop and queue cleanup. |
 | 2026-11-15 | **P3.3 — playlist covers** | Pillow downscale/JPEG normalize, remove-cover in create/detail, NULL storage. |
 | 2026-11-15 | **P3.4 — history actions** | Global bento menu, tab-scoped queue sources, full-tab prefetch and safe delete advance. |
 | 2026-11-15 | **P3.5 — artist/album shuffle** | Shuffle buttons with Fisher-Yates ordering and existing queue sources. |
@@ -762,3 +763,4 @@ Suggested test matrix:
 | 2026-11-23 | **Desktop release** | `desktop-v1.0.2` publishes the Windows updater zip and portable Linux bundle with verified checksums. |
 | 2026-11-23 | **Auth rollout** | Windows build 3 `1.0.2-hathor` and Android `0.4.24-hathor` support both login and API-key modes. GitHub Release runs are tag-driven (`desktop-v*`, `android-v*`). |
 | 2026-12-05 | **Replace song source** | Bento/Edit Info Replace, YouTube search + audio preview, metadata-preserving byte swap under the same filename, link-only DB update, pending upload marker, auto-push and remote-wins pull/push conflict handling. |
+| 2026-12-05 | **Web Replace song source** | Song menu + Edit Info Replace modal; server queues the candidate download, copies the old full tag/cover, swaps under the same filename and updates only `DownloadedLink` (+ duration/loudness). The Download page's owned-song confirm now routes through this path (podcasts keep the overwrite flow). Delta sync exposes the new link; the current track pauses, reloads at its position and resumes. |

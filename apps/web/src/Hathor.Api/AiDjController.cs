@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Hathor.Api.Auth;
 using Hathor.Application.AiDj;
 using MediatR;
@@ -12,7 +14,8 @@ namespace Hathor.Api.Controllers;
 public sealed class AiDjController(
     AiDjService service,
     AiDjPrefetcher prefetcher,
-    TokenValidator tokens) : ControllerBase
+    TokenValidator tokens,
+    AiDjOptions options) : ControllerBase
 {
     private Guid UserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
@@ -40,6 +43,44 @@ public sealed class AiDjController(
         var state = await service.GetAsync(UserId, ct);
         if (state.Status == "active") prefetcher.Queue(UserId);
         return Ok(state);
+    }
+
+    // Server-to-server tool for ai-waifu-assistant: search the session owner's
+    // full library by song/artist/album name. Auth is the shared AiDj token
+    // (same secret the assistant already uses), never a user JWT.
+    [HttpPost("library-search")]
+    [AllowAnonymous]
+    public async Task<ActionResult<AiDjLibrarySearchResponse>> LibrarySearch(
+        [FromBody] AiDjLibrarySearchRequest? body, CancellationToken ct)
+    {
+        if (body is null || body.SessionId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(body.Query))
+            return BadRequest(new { message = "session_id and query are required." });
+        if (string.IsNullOrWhiteSpace(options.Token))
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { message = "AI DJ token is not configured." });
+        if (!AssistantTokenMatches()) return Unauthorized();
+        try
+        {
+            var tracks = await service.SearchLibraryAsync(
+                body.SessionId, body.Query.Trim(), body.Limit ?? 8, ct);
+            return Ok(new AiDjLibrarySearchResponse(tracks));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+    }
+
+    private bool AssistantTokenMatches()
+    {
+        var header = Request.Headers.Authorization.ToString();
+        const string prefix = "Bearer ";
+        if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var supplied = Encoding.UTF8.GetBytes(header[prefix.Length..].Trim());
+        var expected = Encoding.UTF8.GetBytes(options.Token.Trim());
+        return supplied.Length == expected.Length &&
+            CryptographicOperations.FixedTimeEquals(supplied, expected);
     }
 
     [HttpPost("stop")]

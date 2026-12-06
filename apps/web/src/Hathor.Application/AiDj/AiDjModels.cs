@@ -68,6 +68,16 @@ public sealed record AiDjFeedbackRequest(
     string? TrackFile,
     string Event);
 
+// Server-to-server tool endpoint: the assistant searches the session owner's
+// full library by song/artist/album name (no recent/candidate filtering).
+public sealed record AiDjLibrarySearchRequest(Guid SessionId, string Query, int? Limit);
+
+public sealed record AiDjLibrarySearchTrackDto(
+    string File, string Title, string Artist, string Album, string Genre,
+    string Year, double Duration);
+
+public sealed record AiDjLibrarySearchResponse(IReadOnlyList<AiDjLibrarySearchTrackDto> Tracks);
+
 public sealed class AiDjSessionState
 {
     public Guid SessionId { get; set; }
@@ -133,6 +143,9 @@ public sealed class AiDjPlanRequest
 public sealed class AiDjPlanResponse
 {
     [JsonPropertyName("track_files")] public List<string> TrackFiles { get; set; } = [];
+    // Explicitly requested tracks (library search/tool). Hathor prepends
+    // these and accepts them even when they were not in candidate_tracks.
+    [JsonPropertyName("must_play_files")] public List<string> MustPlayFiles { get; set; } = [];
     [JsonPropertyName("should_comment")] public bool ShouldComment { get; set; }
     [JsonPropertyName("commentary")] public string? Commentary { get; set; }
     [JsonPropertyName("language")] public string? Language { get; set; }

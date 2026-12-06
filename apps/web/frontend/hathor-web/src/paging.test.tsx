@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import Pagination from './components/ui/Pagination'
@@ -80,5 +80,64 @@ describe('QueueSheet paging', () => {
     })
     const first = [...container.querySelectorAll('#queue-body > div')][0]
     expect(first.textContent).toContain('Song 0')
+  })
+})
+
+describe('QueueSheet row click', () => {
+  it('starts the clicked track instead of removing it', async () => {
+    const queue = [song('s0.mp3', 0), song('s1.mp3', 1), song('s2.mp3', 2)]
+    const calls: { input: unknown; init?: RequestInit }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown, init?: RequestInit) => {
+        calls.push({ input, init })
+        const state = {
+          currentSong: queue[1],
+          isPlaying: true,
+          positionSec: 0,
+          volume: 1,
+          shuffle: false,
+          repeat: false,
+          queue: [queue[2]],
+          source: null,
+          isCustomQueue: true,
+          firstPlay: false,
+          queueTotal: 1,
+          queueVersion: 2,
+        }
+        return new Response(JSON.stringify(state), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }),
+    )
+
+    usePlayer.setState({ queue, currentSong: queue[0] })
+    const client = new QueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <QueueSheet open onClose={() => {}} />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByText('Song 1'))
+
+    await waitFor(() =>
+      expect(
+        calls.some((call) => String(call.input).endsWith('/player/queue/jump')),
+      ).toBe(true),
+    )
+    const jump = calls.find((call) =>
+      String(call.input).endsWith('/player/queue/jump'),
+    )
+    expect(String(jump?.init?.body)).toContain('"index":1')
+    expect(
+      calls.some(
+        (call) =>
+          String(call.input).includes('/player/queue/1') &&
+          call.init?.method === 'DELETE',
+      ),
+    ).toBe(false)
+    vi.unstubAllGlobals()
   })
 })

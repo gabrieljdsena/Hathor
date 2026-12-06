@@ -10,6 +10,10 @@ public sealed class EfAiDjRepository(HathorDbContext db) : IAiDjRepository
     public Task<AiDjSessionRecord?> GetSessionAsync(Guid userId, CancellationToken ct = default) =>
         db.AiDjSessions.FirstOrDefaultAsync(s => s.UserId == userId, ct);
 
+    public Task<AiDjSessionRecord?> GetBySessionIdAsync(
+        Guid sessionId, CancellationToken ct = default) =>
+        db.AiDjSessions.FirstOrDefaultAsync(s => s.SessionId == sessionId, ct);
+
     public async Task SaveSessionAsync(AiDjSessionRecord session, CancellationToken ct = default)
     {
         var existing = await db.AiDjSessions.FindAsync([session.UserId], ct);

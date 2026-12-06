@@ -18,6 +18,32 @@ using Serilog.Events;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Serilog's SelfLog is off by default: a failing Postgres sink (bad password,
+// unreachable logs DB, full queue) would otherwise fail completely silently.
+// Mirror the file sink's relative "logs" path (Windows service CWD is
+// System32, dev CWD is the project) so failures sit next to hathor-*.log.
+try
+{
+    var selfLogDir = Path.Combine(Directory.GetCurrentDirectory(), "logs");
+    Directory.CreateDirectory(selfLogDir);
+    var selfLogPath = Path.Combine(selfLogDir, "serilog-self.log");
+    Serilog.Debugging.SelfLog.Enable(message =>
+    {
+        try
+        {
+            File.AppendAllText(selfLogPath, message + Environment.NewLine);
+        }
+        catch
+        {
+            // Never let diagnostics break logging.
+        }
+    });
+}
+catch
+{
+    // Read-only CWD: file/console sinks still work without SelfLog.
+}
+
 // Windows-service aware (content root = publish dir, graceful stop).
 // No-op under `dotnet run`, required for services.msc hosting.
 // Services run non-interactive with System32 as CWD — without this the
@@ -41,16 +67,19 @@ builder.Configuration.Sources.Insert(1, new Microsoft.Extensions.Configuration.J
 });
 
 // Serilog: console + rolling file from configuration, plus the shared lab
-// Postgres `logs` table (application='hathor') for Error/Fatal. The sink
-// swallows its own failures, so a down logs database can never break the
-// path that is trying to report the error.
+// Postgres `logs` table (application='hathor') for Warning/Error/Fatal.
+// Warnings matter here: 4xx request logs, deferred metadata-apply failures
+// and download watchdogs are all warning-level, and they were invisible in
+// Postgres while the sink only accepted Error+. The sink still swallows its
+// own failures (now recorded in serilog-self.log), so a down logs database
+// can never break the path that is trying to report the error.
 builder.Host.UseSerilog((context, services, configuration) => configuration
     .ReadFrom.Configuration(context.Configuration)
     .ReadFrom.Services(services)
     .Enrich.FromLogContext()
     .WriteTo.Sink(
         new PostgresLogSink(LogsDbConnection.Resolve(context.Configuration)),
-        restrictedToMinimumLevel: LogEventLevel.Error));
+        restrictedToMinimumLevel: LogEventLevel.Warning));
 
 builder.Services.AddOpenApi();
 builder.Services.AddControllers();
@@ -192,6 +221,21 @@ app.UseSerilogRequestLogging(opts =>
 {
     opts.MessageTemplate =
         "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0000} ms";
+    // 4xx are warning-level and 5xx error-level so failed edits/downloads
+    // reach the Postgres sink too (the default is Information for every
+    // status). Cover misses are routine for tag-less songs: keep those at
+    // Information so they do not flood the shared logs table.
+    opts.GetLevel = (httpContext, _, exception) =>
+    {
+        var status = httpContext.Response.StatusCode;
+        if (exception is not null || status >= 500) return LogEventLevel.Error;
+        if (status >= 400)
+            return httpContext.Request.Path.Value?.EndsWith(
+                "/cover", StringComparison.OrdinalIgnoreCase) == true
+                ? LogEventLevel.Information
+                : LogEventLevel.Warning;
+        return LogEventLevel.Information;
+    };
 });
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();

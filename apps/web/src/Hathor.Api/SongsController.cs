@@ -80,6 +80,36 @@ public sealed class SongsController(
         return song is null ? NotFound() : Ok(song);
     }
 
+    // Identity-preserving source replace (desktop/mobile Replace): downloads
+    // the candidate through the job queue, swaps bytes under this exact
+    // filename, keeps the old tags/date/playlists/lyrics/history and changes
+    // only the YouTube link. Progress is polled through the normal job DTO.
+    [HttpPost("{file}/replace")]
+    [Authorize(Policy = ScopeAuthorization.LibraryWrite)]
+    public async Task<ActionResult> Replace(
+        string file, [FromBody] ReplaceSongRequest body, CancellationToken ct)
+    {
+        try
+        {
+            var qid = await mediator.Send(
+                new Application.Ingest.SubmitReplaceSongCommand(
+                    CurrentUserId(), file, body.Url ?? ""), ct);
+            return Accepted(new { qid });
+        }
+        catch (FluentValidation.ValidationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound();
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
     // Metadata edit (desktop update_song_metadata): null = keep existing,
     // CoverArt = data: URL | http(s) URL | "REMOVE" | null. Returns resumeSec
     // when the edited file is currently playing (client seeks back after reload).
@@ -201,7 +231,8 @@ public sealed class SongsController(
         }
         if (userId is null) return Unauthorized();
         if (!storage.SongExists(userId.Value, file)) return NotFound();
-        return PhysicalFile(storage.SongPath(userId.Value, file), "audio/mpeg", enableRangeProcessing: true);
+        // FileShare.Delete: Replace can swap bytes under an active stream.
+        return AudioStreams.Open(storage.SongPath(userId.Value, file));
     }
 
     private Guid CurrentUserId() =>
@@ -219,3 +250,5 @@ public sealed class SongsController(
 
 public sealed record UpdateSongMetadataRequest(
     string? Title, string? Artist, string? Album, string? Year, string? Genre, string? CoverArt);
+
+public sealed record ReplaceSongRequest(string? Url);

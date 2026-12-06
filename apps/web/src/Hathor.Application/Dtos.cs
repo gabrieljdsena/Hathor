@@ -263,7 +263,8 @@ public sealed record DownloadJobDto(
     double Progress,
     string? Error,
     string? Filename,
-    bool IsPodcast);
+    bool IsPodcast,
+    string Mode = "download");
 
 // iTunes candidates (desktop search_itunes_multi).
 public sealed record ITunesHitDto(

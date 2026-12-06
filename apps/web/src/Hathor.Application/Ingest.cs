@@ -14,6 +14,41 @@ public sealed record SubmitDownloadCommand(
     string? TargetFile = null)
     : IRequest<string>;
 
+// Identity-preserving replacement for an existing song (web parity with
+// desktop/mobile): the queue downloads the candidate, keeps the existing
+// filename/tags/catalog identity, and only changes the source link/bytes.
+public sealed record SubmitReplaceSongCommand(Guid UserId, string File, string Url)
+    : IRequest<string>;
+
+public sealed class SubmitReplaceSongValidator : AbstractValidator<SubmitReplaceSongCommand>
+{
+    public SubmitReplaceSongValidator()
+    {
+        RuleFor(x => x.File).NotEmpty().MaximumLength(255);
+        RuleFor(x => x.Url).NotEmpty().MaximumLength(2048)
+            .Must(url => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            .WithMessage("A YouTube URL is required.");
+    }
+}
+
+public sealed class SubmitReplaceSongHandler(
+    IDownloadQueue queue, ILibraryStorage storage, ISongReadModel songs)
+    : IRequestHandler<SubmitReplaceSongCommand, string>
+{
+    public async Task<string> Handle(SubmitReplaceSongCommand cmd, CancellationToken ct)
+    {
+        if (!storage.SongExists(cmd.UserId, cmd.File))
+            throw new FileNotFoundException("Song not found.", cmd.File);
+        var song = await songs.GetByFileAsync(cmd.UserId, cmd.File, includeCover: false, ct);
+        var title = song?.Title ?? cmd.File;
+        var artist = song is null || song.Artist == "Unknown" ? null : song.Artist;
+        return await queue.SubmitAsync(
+            cmd.UserId, cmd.Url.Trim(), title, artist, isPodcast: false,
+            ct, targetFile: cmd.File, mode: "replace");
+    }
+}
+
 public sealed class SubmitDownloadValidator : AbstractValidator<SubmitDownloadCommand>
 {
     public SubmitDownloadValidator()
@@ -130,7 +165,8 @@ public sealed class DownloadJobQueryHandlers(IDownloadJobRepository jobs) :
 public interface IDownloadQueue
 {
     Task<string> SubmitAsync(Guid userId, string url, string title, string? artist,
-        bool isPodcast, CancellationToken ct = default, string? targetFile = null);
+        bool isPodcast, CancellationToken ct = default, string? targetFile = null,
+        string mode = "download");
     Task<bool> RetryAsync(Guid userId, string qid, CancellationToken ct = default);
     Task<bool> CancelAsync(Guid userId, string qid, CancellationToken ct = default);
     void Kick();
@@ -140,5 +176,6 @@ public static class DownloadJobMaps
 {
     public static DownloadJobDto ToDto(Domain.Entities.DownloadJob job) => new(
         job.Qid, job.Url, string.IsNullOrWhiteSpace(job.Title) ? job.Url ?? "" : job.Title!,
-        job.Artist, job.Status, job.Progress, job.Error, job.Filename, job.IsPodcast);
+        job.Artist, job.Status, job.Progress, job.Error, job.Filename, job.IsPodcast,
+        string.IsNullOrWhiteSpace(job.Mode) ? "download" : job.Mode);
 }

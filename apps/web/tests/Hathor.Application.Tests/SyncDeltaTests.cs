@@ -202,4 +202,37 @@ public sealed class SyncDeltaTests
 
         result.MissingFiles.Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task Delta_ReplacedSource_ExportsNewLinkWithSameDate()
+    {
+        await using var db = Db();
+        var downloadDate = new DateTime(2024, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+        db.Songs.Add(new Song
+        {
+            UserId = UserId,
+            File = "a.mp3",
+            Title = "A",
+            Artist = "Artist",
+            DownloadedLink = "https://old",
+            DateDownloadUtc = downloadDate,
+        });
+        await db.SaveChangesAsync();
+        var svc = new EfSyncService(db);
+        var first = await svc.GetDeltaAsync(UserId, "", CancellationToken.None);
+        first.Snapshot.Songs.Should().ContainSingle();
+
+        // Web replace path: only the source link/duration change (EF stamps
+        // UpdatedAtUtc) - desktop/mobile use the changed link as the signal.
+        await new Hathor.Infrastructure.Repositories.EfSongRecordRepository(db)
+            .ReplaceSourceAsync(UserId, "a.mp3", "https://new", 201.5, CancellationToken.None);
+        await db.SaveChangesAsync();
+
+        var delta = await svc.GetDeltaAsync(UserId, first.Cursor, CancellationToken.None);
+        var row = delta.Snapshot.Songs.Should().ContainSingle().Subject;
+        row.DownloadedLink.Should().Be("https://new");
+        row.Title.Should().Be("A");
+        row.Artist.Should().Be("Artist");
+        row.DateDownloadUtc.Should().Be(downloadDate);
+    }
 }

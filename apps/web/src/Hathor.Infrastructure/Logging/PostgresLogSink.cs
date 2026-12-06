@@ -7,10 +7,11 @@ using Serilog.Events;
 
 namespace Hathor.Infrastructure.Logging;
 
-// Serilog sink that persists Error/Fatal events to the shared lab Postgres
-// `logs` table (application='hathor', same table myhomelab reads on /logs).
-// Async, bounded and self-swallowing: a down logs database can never break
-// the path that is trying to report the error.
+// Serilog sink that persists Warning/Error/Fatal events to the shared lab
+// Postgres `logs` table (application='hathor', same table myhomelab reads
+// on /logs). Async, bounded and self-swallowing: a down logs database can
+// never break the path that is trying to report the error. Sink failures go
+// to Serilog SelfLog (enabled in Program.cs -> logs/serilog-self.log).
 public sealed class PostgresLogSink : ILogEventSink, IDisposable
 {
     private const string Application = "hathor";

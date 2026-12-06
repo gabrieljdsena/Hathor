@@ -1,4 +1,4 @@
-# Web → Mobile parity backlog
+# Web â†’ Mobile parity backlog
 
 Snapshot: **2026-11-14**, web at `ecc91e4`, mobile at `develop` (last feature
 commit `2026-10-25`). This document compares the user-facing React web app
@@ -52,7 +52,7 @@ to `/player/playback-events`; they never block local playback.
 | S1 | Song actions | Edit title/artist/album/year + cover pick/remove + iTunes lookup + delete + pending-edit safety | Only play/next/queue + artist/album links. The full editor exists in **dead** `LibraryScreen.kt` | `ui/AllSongsScreen.kt`, `ui/SongRow.kt`, `ui/LibraryScreen.kt` (salvage), `data/MetadataRepository.kt`, `data/ArtworkRepository.kt` | M |
 | S2 | Add to playlist | Multi-select modal, create-and-assign inline, bulk save | No reachable UI; `PlaylistRepository.setSongPlaylists()` exists but is only called by dead code | `ui/LibraryScreen.kt` (salvage), `ui/*Screen.kt`, `data/PlaylistRepository.kt` | S |
 | S3 | Playlist cover | Edit form supports cover removal; uploads downscale to 800px JPEG | Upload only; no remove; stores full-size image data URI | `ui/PlaylistsScreen.kt` | S |
-| S4 | Move podcast → song | “Move to Songs” with confirmation; tags/chapters removed, file kept | Missing | `ui/PodcastsScreen.kt`, `data/PodcastRepository.kt`, sync tombstones | M |
+| S4 | Move podcast â†’ song | “Move to Songs” with confirmation; tags/chapters removed, file kept | Missing | `ui/PodcastsScreen.kt`, `data/PodcastRepository.kt`, sync tombstones | M |
 | S5 | Home dashboard | Cards for All Songs, Daily Mix, **AI DJ**, **Podcasts**, plus resume-from-device | Only All Songs + Daily Mix | `ui/HomeScreen.kt` | S |
 | S6 | Daily Mix | Regenerate button (server-backed) | Generated once per day, no refresh | `ui/DailyMixScreen.kt`, mix persistence | XS |
 | S7 | History | Covers, play button, per-row menu (play next/add/queue), full-tab queue context | Plain rows; no menus; row tap falls back to the general library queue | `ui/HistoryScreen.kt`, `MainActivity.kt` | M |
@@ -60,7 +60,7 @@ to `/player/playback-events`; they never block local playback.
 | S9 | Lyrics | Full-screen lyrics-first view, synced auto-follow, tap-to-seek, offset, romaji, search/replace, chapter lyrics | Full-screen view with large centered lines, active-line follow + seek, ±20 s offset, romaji, edit/delete, chapter lyrics; search uses the Web API | `ui/LyricsScreen.kt`, `data/LyricsRepository.kt`, `data/db/*` | Done |
 | S10 | Search | Typo-tolerant/fuzzy matching (server) | Plain `contains` over title/artist/album | `ui/AllSongsScreen.kt`, shared util | S |
 | S11 | Volume | Works and is server-synced | Applied live; slider lives on Now Playing | `ui/NowPlayingSheet.kt`, `playback/PlayerManager.kt` | Done |
-| S12 | Runtime server setup | Login/API keys supply URL + token at runtime | Settings → Web API: server URL, username/password sign-in, Test; legacy API key under Advanced | `ui/SettingsScreen.kt`, `data/api/SyncApi.kt`, `data/api/AuthSession.kt` | Done |
+| S12 | Runtime server setup | Login/API keys supply URL + token at runtime | Settings â†’ Web API: server URL, username/password sign-in, Test; legacy API key under Advanced | `ui/SettingsScreen.kt`, `data/api/SyncApi.kt`, `data/api/AuthSession.kt` | Done |
 | S13 | Playlist sidebar submenu | Expandable playlist list in the sidebar | Flat Playlists destination (acceptable mobile adaptation) | — | XS |
 | S14 | Volume normalization | Browser-only compressor + measured loudness | Missing | `playback/PlayerManager.kt` | S (optional) |
 | S15 | Queue reorder UX | Drag-and-drop + arrow buttons | Arrow buttons only (acceptable) | `ui/NowPlayingSheet.kt` | XS |
@@ -118,7 +118,7 @@ API surface and runtime auth.
 - [x] **P0.3 — Decide navigation and runtime-config shape**
   - Choose where Artists/Albums live (Home cards vs rail destinations vs tabs
     inside All Songs). Recommendation: Home dashboard cards + a compact
-    `Library ▸ Artists / Albums` sub-navigation, to avoid a crowded rail.
+    `Library â–¸ Artists / Albums` sub-navigation, to avoid a crowded rail.
   - Decide whether runtime server/token setup (S12) is a prerequisite for
     Discover/AI DJ (recommended: yes) or whether build-time config stays for
     now.
@@ -172,7 +172,7 @@ API surface and runtime auth.
     bloat the DB; sync round-trips the cover.
   - Tests: unit test for the downscale helper; Compose test for remove.
   - **Done:** detail header shows a “Remove cover” action; picked images are
-    decoded with bounds/sampling and re-encoded as ≤800 px JPEG before storage.
+    decoded with bounds/sampling and re-encoded as â‰¤800 px JPEG before storage.
     `PlaylistCoverTest` covers scaling and small-image passthrough.
 
 - [ ] **P1.4 — Delete song from the song menu (S1, split if useful)**
@@ -281,7 +281,7 @@ API surface and runtime auth.
   - Tests: parser/offset tests; SyncApi test for chapter pseudo-rows already
     exists.
   - **Done:** lyrics delete (with confirmation) and a Romaji toggle using the
-    local kana→Hepburn fallback (`LyricsRomanizer`; kanji passes through, same
+    local kanaâ†’Hepburn fallback (`LyricsRomanizer`; kanji passes through, same
     as the web fallback). Podcast lyrics gain an Episode/chapter selector,
     chapter-keyed cache rows (`file::chapter:{id}`), chapter-rebased highlight
     clock and per-chapter offsets. Chapter pseudo-rows are still filtered out
@@ -328,7 +328,7 @@ every feature below requires rebuilding the APK.
   - Tests: settings persistence; connection-test unit test with a fake HTTP
     server.
   - **Done:** `SyncConfig` now stores runtime URL/token in SharedPreferences
-    (BuildConfig remains the fallback). Settings → Web API has URL, Web
+    (BuildConfig remains the fallback). Settings â†’ Web API has URL, Web
     username/password Sign in, Sign out and Test, plus the legacy masked API
     key under Advanced. Login uses `AuthSession` (Keystore refresh token,
     single-flight refresh, 401 retry); API-key mode remains fully supported.
@@ -498,7 +498,7 @@ Decided 2026-11-14 (P0.3). Revisit only if the product direction changes.
 
 | # | Decision | Rationale |
 |---|---|---|
-| 1 | **Artists/Albums:** Home dashboard cards + a compact `Library ▸ Artists / Albums` sub-navigation launched from All Songs/Home; no new rail entries. | The rail is already six items; web-style browsing still needs dedicated list/detail views. |
+| 1 | **Artists/Albums:** Home dashboard cards + a compact `Library â–¸ Artists / Albums` sub-navigation launched from All Songs/Home; no new rail entries. | The rail is already six items; web-style browsing still needs dedicated list/detail views. |
 | 2 | **Runtime config:** P4.1 (server URL + token entry) is a prerequisite for Discover and AI DJ. Existing `BuildConfig` values remain the default/fallback. | Both features are server-backed and currently require an APK rebuild to change servers. |
 | 3 | **AI DJ v1:** text brief only. Voice recording/transcription is deferred to a follow-up (P4.3b). | Delivers the core set flow without microphone permissions and WAV capture complexity. |
 | 4 | **Cross-device:** start with resume-spot push/pull + “Continue on this device” (MVP). Full SignalR remote control is optional later. | Resume is the highest-value cross-device behaviour and avoids mirroring the whole player state machine. |
@@ -547,7 +547,7 @@ Decided 2026-11-14 (P0.3). Revisit only if the product direction changes.
 | 2026-11-16 | **P4.6 — playback telemetry** | Mobile posts one completion/skip segment per non-podcast track; pause/resume stays one segment, repeat/track change/queue end flush. `PlaybackTelemetryTest` + `PlaybackEventsApiTest` added. |
 | 2026-11-16 | **P4.7 — automatic history sync** | Durable history outbox + debounced scoped import; natural-key pull dedupe and id-collision re-key. `HistorySyncOutboxTest` added; Room v10 migration. |
 | 2026-11-16 | **Live pipeline validation** | Deployed server confirmed natural-key dedupe and desktop outbox push/clear; Settings Save now flushes pending history. |
-| 2026-11-16 | **Live mobile playback** | AVD: played a real MP3 from All Songs; server received the history row automatically, and Next sent a skipped playback event (insights 60→61). Instrumentation suite: 6/6 passed. |
+| 2026-11-16 | **Live mobile playback** | AVD: played a real MP3 from All Songs; server received the history row automatically, and Next sent a skipped playback event (insights 60â†’61). Instrumentation suite: 6/6 passed. |
 | 2026-11-23 | **Web account login** | `AuthSession` signs in through `/auth/login`, keeps access JWTs in memory, stores the rotating refresh token encrypted by an Android Keystore AES/GCM key, refreshes single-flight and retries 401s. Settings has sign-in/out and the legacy API-key fallback. `AuthSessionTest` added. |
 | 2026-11-23 | **P4.8 — auth edge cases** | Sync JSON/file uploads/downloads, app-update checks/APK downloads, and AI DJ clip URLs refresh once on 401 with the failed token; offline/5xx keeps the session. `SyncApi` and `UpdateHttpApi` retry tests added. |
 | 2026-11-23 | **Release** | Android `0.4.24-hathor` (27) published with both auth modes; auth edge-case fixes in `0.4.25-hathor` (28). |
@@ -561,3 +561,4 @@ Decided 2026-11-14 (P0.3). Revisit only if the product direction changes.
 | 2026-12-05 | **Locked-screen auto-advance** | Hold a partial playback wake lock while the foreground service is playing, and trust the current MediaPlayer's completion callback even when the device reports a reset/incorrect position. The 200 ms monitor also treats a stopped stream as ended after a grace period. |
 
 | 2026-12-05 | **Replace song source** | Song menus (rows, Edit info, queue long-press) offer Replace: search YouTube from the same engine as Download, preview candidates inline, download to a temp file, swap the audio under the existing filename, reapply old tags/cover/genre, and update only `downloaded_link`. A replacement auto-pushes when configured. Pull/push apply remote replacements (remote wins unless a local replacement is pending), preserving local metadata. |
+| 2026-12-05 | **Web Replace song source** | Web song menu + Edit Info Replace modal submits `POST /songs/{file}/replace`; the server downloads through the job queue, copies the old tag/cover, swaps bytes under the same filename and changes only the source link. The Download page's owned-song confirm uses the same path (podcasts keep the overwrite flow). Desktop/mobile pull the new link as a remote replacement; the web player pauses/reloads the current track. |

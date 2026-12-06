@@ -336,6 +336,28 @@ public sealed class EfSongRecordRepository(HathorDbContext db) : ISongRecordRepo
         song.LoudnessDb = loudnessDb;
     }
 
+    public async Task ReplaceSourceAsync(Guid userId, string file, string? link,
+        double durationSecs, CancellationToken ct = default)
+    {
+        var song = await GetAsync(userId, file, ct);
+        if (song is null)
+        {
+            song = new Song
+            {
+                UserId = userId,
+                File = file,
+                Title = System.IO.Path.GetFileNameWithoutExtension(file),
+                DateDownloadUtc = DateTime.UtcNow,
+            };
+            await db.Songs.AddAsync(song, ct);
+        }
+        // Identity fields intentionally untouched: title/artist/album/year/
+        // genre/date and every playlist/lyrics/history reference keyed by File.
+        song.DownloadedLink = link;
+        song.DurationSecs = durationSecs;
+        song.LoudnessDb = null; // new audio has a different measurement
+    }
+
     public async Task UpsertDownloadedAsync(Guid userId, string file, string? link,
         string title, string? artist, string? album, string? year, string? genre,
         double durationSecs, CancellationToken ct = default)

@@ -17,12 +17,16 @@ export default function EditSongModal({
   song,
   onClose,
   onSaved,
+  onReplace,
 }: {
   song: Song
   onClose: () => void
   // pending is true when the save was stashed (playing file): the payload
   // applies on track change instead of immediately.
   onSaved: (updated: Song, pending: boolean) => void
+  // Desktop parity: "Replace" beside the edit controls opens the source
+  // replacement dialog instead of editing tags.
+  onReplace?: () => void
 }) {
   const queryClient = useQueryClient()
   const [title, setTitle] = useState(song.title === 'Unknown' ? '' : song.title)
@@ -245,6 +249,11 @@ export default function EditSongModal({
         {error && <p className="text-sm text-red-400">{error}</p>}
 
         <div className="flex justify-end space-x-3 pt-4 border-t border-white/10 mt-5">
+          {onReplace && (
+            <GhostButton type="button" onClick={onReplace} disabled={saving}>
+              Replace Audio…
+            </GhostButton>
+          )}
           <GhostButton type="button" onClick={onClose}>
             Cancel
           </GhostButton>

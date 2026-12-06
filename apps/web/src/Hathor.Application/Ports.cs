@@ -190,6 +190,15 @@ public interface IMetadataWriter
         CancellationToken ct = default);
 }
 
+// Swaps a freshly downloaded MP3 in under an existing library filename
+// while preserving the old full tag/cover and the catalog identity. Only the
+// source link (+ duration/loudness) changes.
+public interface ISongSourceReplacer
+{
+    Task ReplaceAsync(Guid userId, string file, string newFilePath, string? newLink,
+        CancellationToken ct = default);
+}
+
 // Realtime broadcast port (SignalR hub in Api).
 public interface IPlaybackHub
 {

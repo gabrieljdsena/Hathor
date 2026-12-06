@@ -79,6 +79,7 @@ describe('LibraryTable context menu', () => {
     expect(row).not.toBeNull()
     fireEvent.contextMenu(row!, { clientX: 100, clientY: 200 })
     expect(screen.getByText('Play Next')).toBeInTheDocument()
+    expect(screen.getByText('Replace Source…')).toBeInTheDocument()
     const menu = screen.getByText('Play Next').closest('div.fixed') as HTMLElement | null
     expect(menu).not.toBeNull()
     expect(menu!.style.left).toBe('100px')
